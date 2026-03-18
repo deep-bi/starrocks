@@ -940,6 +940,46 @@ public class FrontendServiceImplTest {
     }
 
     @Test
+    public void testCreatePartitionApiListNameCollision() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_name_collision (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_name_collision");
+            // "ab", "a-b" and "a:b" all format to the partition name "pab"
+            List<List<String>> partitionValues = Lists.newArrayList();
+            for (String value : new String[] {"ab", "a-b", "a:b"}) {
+                partitionValues.add(Lists.newArrayList(value));
+            }
+
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+            TCreatePartitionRequest request = new TCreatePartitionRequest();
+            request.setDb_id(db.getId());
+            request.setTable_id(table.getId());
+            request.setPartition_values(partitionValues);
+            TCreatePartitionResult partition = impl.createPartition(request);
+
+            // The BE routes the rows of each value to a partition of the response.
+            Assertions.assertEquals(TStatusCode.OK, partition.getStatus().getStatus_code());
+            Assertions.assertEquals(3, partition.partitions.size());
+            Assertions.assertEquals(3, table.getListPartitionItems().size());
+        } finally {
+            starRocksAssert.dropTable("test.list_name_collision");
+        }
+    }
+
+    @Test
     public void testCreatePartitionApiMonth() throws TException {
         new MockUp<GlobalTransactionMgr>() {
             @Mock
