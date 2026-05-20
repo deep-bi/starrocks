@@ -49,10 +49,13 @@ import javax.naming.PartialResultException;
 import javax.naming.SizeLimitExceededException;
 import javax.naming.directory.Attribute;
 import javax.naming.directory.Attributes;
-import javax.naming.directory.DirContext;
-import javax.naming.directory.InitialDirContext;
 import javax.naming.directory.SearchControls;
 import javax.naming.directory.SearchResult;
+import javax.naming.ldap.Control;
+import javax.naming.ldap.InitialLdapContext;
+import javax.naming.ldap.LdapContext;
+import javax.naming.ldap.PagedResultsControl;
+import javax.naming.ldap.PagedResultsResponseControl;
 import javax.net.ssl.SSLContext;
 
 public class LDAPGroupProvider extends GroupProvider {
@@ -110,6 +113,11 @@ public class LDAPGroupProvider extends GroupProvider {
      */
     public static final String LDAP_CACHE_MAX_STALE_TIME = "ldap_cache_max_stale_time";
 
+    /**
+     * Control the search page size
+     */
+    public static final String LDAP_SEARCH_PAGE_SIZE = "ldap_search_page_size";
+
     public static final Set<String> KNOWN_PROPERTY_KEYS = ImmutableSet.of(
             GROUP_PROVIDER_PROPERTY_TYPE_KEY,
             LDAP_LDAP_CONN_URL,
@@ -127,7 +135,8 @@ public class LDAPGroupProvider extends GroupProvider {
             LDAP_GROUP_MEMBER_ATTR,
             LDAP_USER_SEARCH_ATTR,
             LDAP_CACHE_REFRESH_INTERVAL,
-            LDAP_CACHE_MAX_STALE_TIME);
+            LDAP_CACHE_MAX_STALE_TIME,
+            LDAP_SEARCH_PAGE_SIZE);
 
     public static final Set<String> REQUIRED_PROPERTIES = new HashSet<>(Arrays.asList(
             LDAP_LDAP_CONN_URL,
@@ -385,57 +394,72 @@ public class LDAPGroupProvider extends GroupProvider {
         // context holds a live socket that JNDI does not reclaim on GC, so every path - including
         // the exceptional ones - has to reach the close, or one connection leaks per refresh and
         // per ALTER until the directory's per-client connection table fills up.
-        DirContext ctx = createDirContextOnConnection(getLdapBindRootDn(), getLdapBindRootPwd());
+        LdapContext ctx = createDirContextOnConnection(getLdapBindRootDn(), getLdapBindRootPwd());
         try {
             UserNameExtractInterface userNameExtractInterface = getUserNameExtractInterface();
 
             if (getLdapGroupFilter() != null) {
                 SearchControls searchControls = new SearchControls();
                 searchControls.setSearchScope(SearchControls.SUBTREE_SCOPE);
-                NamingEnumeration<SearchResult> results =
-                        ctx.search(getLdapBaseDn(), getLdapGroupFilter(), searchControls);
-                try {
-                    while (results.hasMore()) {
-                        SearchResult result = results.next();
-                        Attributes attributes = result.getAttributes();
-                        matchUserAndUpdateGroups(groups, attributes, userNameExtractInterface);
+
+                byte[] cookie = null;
+                Optional<Integer> pageSize = getLdapSearchPageSize();
+
+                do {
+                    if (pageSize.isPresent()) {
+                        ctx.setRequestControls(new Control[] {
+                            new PagedResultsControl(pageSize.get(), cookie, Control.NONCRITICAL)
+                        });
                     }
-                    return true;
-                } catch (PartialResultException e) {
-                    // Referrals, not truncation. Active Directory answers a subtree search from the domain
-                    // root with continuation references to its other partitions (DomainDnsZones,
-                    // ForestDnsZones, Configuration), on every search. JNDI does not follow them by
-                    // default and reports them with this exception at the end of the enumeration, after
-                    // every entry this server holds has been returned. Those partitions hold no groups,
-                    // so the answer is complete for a group search. Groups kept in another domain of the
-                    // forest are not found this way.
-                    //
-                    // Do NOT turn this back into a failed refresh (return false). Because such a directory
-                    // returns referrals on every search, no refresh would ever succeed: the provider would
-                    // never fill its cache, every user would resolve to no groups, and with
-                    // `permitted_groups` configured every LDAP login would be refused. That is exactly what
-                    // happened once this was treated as a failure, and it is what
-                    // LDAPGroupProviderReferralTest guards.
-                    LOG.warn("LDAP group search for provider '{}' returned referrals, which are not followed; " +
-                            "using the entries returned by this server as the complete result: {}",
-                            name, e.getMessage());
-                    return true;
-                } catch (SizeLimitExceededException e) {
-                    // A server-side entry cap (Active Directory's MaxPageSize, default 1000) hit by a
-                    // subtree search: the answer really is truncated. The JDK defers the limit exception
-                    // to the end of the enumeration, so what was already returned is usable - treat it as
-                    // the best-effort partial result this method's contract promises, rather than failing
-                    // the whole fetch and, through prepareForActivation(), the whole ALTER.
-                    // Deliberately NOT the shared supertype LimitExceededException: its other subclass,
-                    // TimeLimitExceededException, is a transient failure (server load, AD's
-                    // MaxQueryDuration), so the operator can retry and get a complete answer. An entry
-                    // cap is fixed configuration - every fetch hits it, so failing on it would disable
-                    // ALTER on such a directory for good.
-                    LOG.warn("LDAP group search returned a truncated result for provider: {}", name, e);
-                    return false;
-                } finally {
-                    closeQuietly(results);
-                }
+
+                    NamingEnumeration<SearchResult> results =
+                            ctx.search(getLdapBaseDn(), getLdapGroupFilter(), searchControls);
+                    try {
+                        while (results.hasMore()) {
+                            SearchResult result = results.next();
+                            Attributes attributes = result.getAttributes();
+                            matchUserAndUpdateGroups(groups, attributes, userNameExtractInterface);
+                        }
+                    } catch (PartialResultException e) {
+                        // Referrals, not truncation. Active Directory answers a subtree search from the domain
+                        // root with continuation references to its other partitions (DomainDnsZones,
+                        // ForestDnsZones, Configuration), on every search. JNDI does not follow them by
+                        // default and reports them with this exception at the end of the enumeration, after
+                        // every entry this server holds has been returned. Those partitions hold no groups,
+                        // so the answer is complete for a group search. Groups kept in another domain of the
+                        // forest are not found this way.
+                        //
+                        // Do NOT turn this back into a failed refresh (return false). Because such a directory
+                        // returns referrals on every search, no refresh would ever succeed: the provider would
+                        // never fill its cache, every user would resolve to no groups, and with
+                        // `permitted_groups` configured every LDAP login would be refused. That is exactly what
+                        // happened once this was treated as a failure, and it is what
+                        // LDAPGroupProviderReferralTest guards.
+                        //
+                        // With ldap_search_page_size set, the referrals end only this page: the cookie for the
+                        // next page is still readable, so the search goes on.
+                        LOG.warn("LDAP group search for provider '{}' returned referrals, which are not followed; " +
+                                "using the entries returned by this server as the complete result: {}",
+                                name, e.getMessage());
+                    } catch (SizeLimitExceededException e) {
+                        // A server-side entry cap (Active Directory's MaxPageSize, default 1000) hit by a
+                        // subtree search: the answer really is truncated. The JDK defers the limit exception
+                        // to the end of the enumeration, so what was already returned is usable - treat it as
+                        // the best-effort partial result this method's contract promises, rather than failing
+                        // the whole fetch and, through prepareForActivation(), the whole ALTER.
+                        // Deliberately NOT the shared supertype LimitExceededException: its other subclass,
+                        // TimeLimitExceededException, is a transient failure (server load, AD's
+                        // MaxQueryDuration), so the operator can retry and get a complete answer. An entry
+                        // cap is fixed configuration - every fetch hits it, so failing on it would disable
+                        // ALTER on such a directory for good.
+                        LOG.warn("LDAP group search returned a truncated result for provider: {}", name, e);
+                        return false;
+                    } finally {
+                        closeQuietly(results);
+                    }
+                    cookie = pageSize.isPresent() ? getResponseCookie(ctx.getResponseControls()) : null;
+                } while (cookie != null && cookie.length > 0);
+                return true;
             } else if (getLdapGroupDn() != null) {
                 for (String ldapGroupDN : getLdapGroupDn()) {
                     Attributes attributes = ctx.getAttributes(ldapGroupDN,
@@ -472,6 +496,19 @@ public class LDAPGroupProvider extends GroupProvider {
         } catch (NamingException e) {
             LOG.warn("failed to close the LDAP search enumeration", e);
         }
+    }
+
+    private byte[] getResponseCookie(final Control[] controls) {
+        if (controls != null) {
+            for (Control control : controls) {
+                if (control instanceof PagedResultsResponseControl) {
+                    PagedResultsResponseControl pagedControl = (PagedResultsResponseControl) control;
+                    return pagedControl.getCookie();
+                }
+            }
+        }
+
+        return null;
     }
 
     private void matchUserAndUpdateGroups(Map<String, Set<String>> groups,
@@ -598,7 +635,7 @@ public class LDAPGroupProvider extends GroupProvider {
         }
     }
 
-    public DirContext createDirContextOnConnection(String dn, String pwd) throws NamingException, IOException,
+    public LdapContext createDirContextOnConnection(String dn, String pwd) throws NamingException, IOException,
             GeneralSecurityException {
         if (Strings.isNullOrEmpty(pwd)) {
             LOG.warn("empty password is not allowed for simple authentication");
@@ -629,7 +666,7 @@ public class LDAPGroupProvider extends GroupProvider {
             environment.put("java.naming.ldap.factory.socket", LdapSslSocketFactory.class.getName());
         }
 
-        return new InitialDirContext(environment);
+        return new InitialLdapContext(environment, null);
     }
 
     public String getLdapConnUrl() {
@@ -698,6 +735,10 @@ public class LDAPGroupProvider extends GroupProvider {
 
     public long getLdapCacheMaxStaleTime() {
         return Long.parseLong(properties.getOrDefault(LDAP_CACHE_MAX_STALE_TIME, "3600"));
+    }
+
+    public Optional<Integer> getLdapSearchPageSize() {
+        return Optional.ofNullable(properties.get(LDAP_SEARCH_PAGE_SIZE)).map(Integer::parseInt);
     }
 
     private void validateIntegerProp(Map<String, String> propertyMap, String key, int min, int max)
