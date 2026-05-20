@@ -28,9 +28,9 @@ import javax.naming.PartialResultException;
 import javax.naming.SizeLimitExceededException;
 import javax.naming.directory.BasicAttribute;
 import javax.naming.directory.BasicAttributes;
-import javax.naming.directory.DirContext;
 import javax.naming.directory.SearchControls;
 import javax.naming.directory.SearchResult;
+import javax.naming.ldap.LdapContext;
 
 /**
  * Covers a group search that ends with an exception after returning its entries, as Active Directory does.
@@ -39,7 +39,7 @@ import javax.naming.directory.SearchResult;
  * other partitions (DNS zones, configuration). JNDI does not follow them and throws
  * {@link PartialResultException} at the end of the enumeration, after every group has been returned. The
  * in-memory directory used by {@code LDAPGroupProviderDirectoryTest} cannot produce this (JNDI asks it to
- * return referral entries as plain entries), so the directory here is a mocked {@link DirContext}.
+ * return referral entries as plain entries), so the directory here is a mocked {@link LdapContext}.
  */
 class LDAPGroupProviderReferralTest {
 
@@ -69,7 +69,7 @@ class LDAPGroupProviderReferralTest {
         Mockito.when(results.next()).thenReturn(group("SR Analysts", ALICE_DN),
                 group("Data Platform", ALICE_DN, BOB_DN));
 
-        DirContext ctx = Mockito.mock(DirContext.class);
+        LdapContext ctx = Mockito.mock(LdapContext.class);
         Mockito.when(ctx.search(Mockito.anyString(), Mockito.anyString(), Mockito.any(SearchControls.class)))
                 .thenReturn(results);
 
