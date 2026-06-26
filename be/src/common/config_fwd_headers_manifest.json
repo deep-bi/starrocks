@@ -598,6 +598,7 @@
         "enable_https",
         "ssl_certificate_path",
         "ssl_private_key_path",
+        "be_http_ssl_enable",
         "brpc_max_body_size",
         "brpc_socket_max_unwritten_bytes",
         "brpc_max_connection_pool_size",

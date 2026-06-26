@@ -921,12 +921,12 @@ let
 
   packageNamesBySystem = {
     "x86_64-linux" = [
-      "libevent"
       "zlib"
       "lz4"
       "lzo2"
       "bzip"
       "openssl"
+      "libevent"
       "boost"
       "protobuf"
       "gflags"
@@ -995,12 +995,12 @@ let
       "breakpad"
     ];
     "aarch64-linux" = [
-      "libevent"
       "zlib"
       "lz4"
       "lzo2"
       "bzip"
       "openssl"
+      "libevent"
       "boost"
       "protobuf"
       "gflags"
@@ -1068,12 +1068,12 @@ let
       "nsjail"
     ];
     "aarch64-darwin" = [
-      "libevent"
       "zlib"
       "lz4"
       "lzo2"
       "bzip"
       "openssl"
+      "libevent"
       "boost"
       "protobuf"
       "gflags"

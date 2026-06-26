@@ -42,12 +42,12 @@ starrocks_set_default_packages() {
     local machine_type="$1"
 
     STARROCKS_THIRDPARTY_ALL_PACKAGES=(
-        libevent
         zlib
         lz4
         lzo2
         bzip
         openssl
+        libevent # must build after openssl
         boost
         protobuf
         gflags
