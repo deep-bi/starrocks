@@ -17,7 +17,10 @@
 
 #pragma once
 
+#include <event2/bufferevent_ssl.h>
 #include <event2/event.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 
 #include <functional>
 #include <optional>
@@ -122,6 +125,14 @@ private:
     // Set true once `start()` begins; gates `set_auth_verifier` so the verifier
     // can't be swapped after worker threads start reading it.
     bool _started = false;
+
+    // SSL context and configuration
+    SSL_CTX* _ssl_ctx = nullptr;
+    EC_KEY* _ecdh = nullptr;
+
+    // SSL initialization methods
+    void _InitSSL();
+    int _ServerSetCerts();
 };
 
 } // namespace starrocks

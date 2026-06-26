@@ -479,6 +479,7 @@ set(STARROCKS_DEPENDENCIES
     # Otherwise, he will use the lz4 Library in librdkafka
     lz4
     libevent
+    libevent_openssl
     curl
     ${Poco_LIBRARIES}
     libz
