@@ -100,6 +100,21 @@ CONF_String(be_http_ssl_ca_cert_file, "");
 
 CONF_Int32(arrow_flight_port, "-1");
 
+// Enable TLS for Arrow Flight SQL server on BE.
+CONF_Bool(arrow_flight_ssl_enable, "false");
+
+// Server certificate (PEM) used by Arrow Flight SQL TLS.
+CONF_String(arrow_flight_ssl_cert_file, "");
+
+// Server private key (PEM) used by Arrow Flight SQL TLS.
+CONF_String(arrow_flight_ssl_key_file, "");
+
+// CA certificate bundle (PEM) used to verify client certs in mTLS mode.
+CONF_String(arrow_flight_ssl_ca_cert_file, "");
+
+// Require client certificates (mTLS) for Arrow Flight SQL server.
+CONF_Bool(arrow_flight_ssl_require_client_auth, "false");
+
 // Maximum size of a single message body in all protocols.
 CONF_Int64(brpc_max_body_size, "2147483648");
 
