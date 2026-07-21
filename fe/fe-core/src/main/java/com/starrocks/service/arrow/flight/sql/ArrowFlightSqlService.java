@@ -56,6 +56,9 @@ public class ArrowFlightSqlService {
 
         // Throws if TLS is enabled but misconfigured, so that the FE doesn't come up serving plaintext.
         ArrowFlightSqlTlsConfig tls = ArrowFlightSqlTlsConfig.fromConfig();
+        if (ArrowFlightSqlBackendTls.isEnabled()) {
+            ArrowFlightSqlBackendTls.checkConfig();
+        }
 
         // Memory allocator: A memory allocator is needed to manage memory.
         BufferAllocator allocator = new RootAllocator();

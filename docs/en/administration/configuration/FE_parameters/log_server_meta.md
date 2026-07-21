@@ -866,8 +866,8 @@ This topic introduces the following types of FE configurations:
 - Type: Boolean
 - Unit: -
 - Is mutable: No
-- Description: Whether the Arrow Flight SQL server of the FE serves TLS (`grpc+tls://`). The FE also uses TLS when it forwards Arrow Flight SQL requests to other FEs. Requires `arrow_flight_ssl_cert_file` and `arrow_flight_ssl_key_file`: the FE does not start if they are missing or unreadable, if the key doesn't belong to the certificate, or if the certificate has expired or is not valid yet. The connection to the Arrow Flight server of a BE is not covered and stays plaintext. All FEs of a cluster must use the same setting. Changes require FE restart.
-- Introduced in: -
+- Description: Whether the Arrow Flight SQL server of the FE serves TLS (`grpc+tls://`). The FE also uses TLS when it forwards Arrow Flight SQL requests to other FEs. Requires `arrow_flight_ssl_cert_file` and `arrow_flight_ssl_key_file`: the FE does not start if they are missing or unreadable, if the key doesn't belong to the certificate, or if the certificate has expired or is not valid yet. All FEs of a cluster must use the same setting. The connections to the Arrow Flight servers of the BEs have their own item, `arrow_flight_be_ssl_enable`. Changes require FE restart.
+- Introduced in: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### `arrow_flight_ssl_cert_file`
 
@@ -875,8 +875,8 @@ This topic introduces the following types of FE configurations:
 - Type: String
 - Unit: -
 - Is mutable: No
-- Description: PEM file with the certificate (chain) of the Arrow Flight SQL server. Other FEs, and clients when they fetch query results, connect to the FE by the host it advertises (usually its IP address), so the certificate has to be valid for it. Changes require FE restart.
-- Introduced in: -
+- Description: PEM file with the certificate (chain) of the Arrow Flight SQL server. Other FEs, and clients when they fetch query results, connect to the FE by the host it advertises (usually its IP address), so the certificate has to be valid for it. In the 3.5, 4.0, and 4.1 deepbi releases this item is named `arrow_flight_ssl_certificate_path`, and the FE still accepts that name. Changes require FE restart.
+- Introduced in: 4.2.0-deepbi1
 
 ### `arrow_flight_ssl_key_file`
 
@@ -884,8 +884,8 @@ This topic introduces the following types of FE configurations:
 - Type: String
 - Unit: -
 - Is mutable: No
-- Description: PEM file with the private key of `arrow_flight_ssl_cert_file`, unencrypted, in PKCS#8 (`-----BEGIN PRIVATE KEY-----`) or PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`) format. Changes require FE restart.
-- Introduced in: -
+- Description: PEM file with the private key of `arrow_flight_ssl_cert_file`, unencrypted, in PKCS#8 (`-----BEGIN PRIVATE KEY-----`) or PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`) format. In the 3.5, 4.0, and 4.1 deepbi releases this item is named `arrow_flight_ssl_private_key_path`, and the FE still accepts that name. Changes require FE restart.
+- Introduced in: 4.2.0-deepbi1
 
 ### `arrow_flight_ssl_ca_cert_file`
 
@@ -893,8 +893,8 @@ This topic introduces the following types of FE configurations:
 - Type: String
 - Unit: -
 - Is mutable: No
-- Description: PEM file with the CA certificates to trust. An FE uses them to verify the FEs it connects to, and the server uses them to verify client certificates when `arrow_flight_ssl_require_client_auth` is `true`. If empty, the default trust store of the JVM is used to verify other FEs. The FE does not start if the file holds no PEM certificate. Changes require FE restart.
-- Introduced in: -
+- Description: PEM file with the CA certificates to trust. An FE uses them to verify the FEs it connects to, and the BEs if `arrow_flight_be_ssl_enable` is `true`. The server uses them to verify client certificates when `arrow_flight_ssl_require_client_auth` is `true`. If empty, an FE trusts the certificates in `arrow_flight_ssl_cert_file` when it connects to other FEs and to BEs. With `arrow_flight_ssl_enable` set to `true`, the FE does not start if the file holds no PEM certificate. Changes require FE restart.
+- Introduced in: 4.2.0-deepbi1
 
 ### `arrow_flight_ssl_require_client_auth`
 
@@ -903,7 +903,16 @@ This topic introduces the following types of FE configurations:
 - Unit: -
 - Is mutable: No
 - Description: Whether to require clients to present a certificate signed by one of the CAs in `arrow_flight_ssl_ca_cert_file` (mutual TLS). FEs present `arrow_flight_ssl_cert_file` as their own client certificate when they connect to other FEs, so it has to be valid for client authentication too. Changes require FE restart.
-- Introduced in: -
+- Introduced in: 4.2.0-deepbi1
+
+### `arrow_flight_be_ssl_enable`
+
+- Default: false
+- Type: Boolean
+- Unit: -
+- Is mutable: No
+- Description: Whether the FE connects to the Arrow Flight servers of the BEs and CNs over TLS when it forwards their results to clients. Set it to `true` if `arrow_flight_ssl_enable` is `true` in **be.conf**. It does not depend on `arrow_flight_ssl_enable` of the FE. Requires `arrow_flight_ssl_ca_cert_file` or `arrow_flight_ssl_cert_file`: the FE verifies the BEs with the first one that is set, and does not start if that file is missing. Changes require FE restart.
+- Introduced in: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### `be_https_enabled`
 

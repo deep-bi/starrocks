@@ -124,7 +124,7 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
 
     /**
      * @param tlsConfig the TLS settings of this FE's Arrow Flight SQL server, null if it doesn't use TLS. They apply to
-     *                  the connections to other FEs, not to the ones to a BE.
+     *                  the connections to other FEs, not to the ones to a BE, see {@link ArrowFlightSqlBackendTls}.
      */
     public ArrowFlightSqlServiceImpl(final ArrowFlightSqlSessionManager sessionManager, final Location feEndpoint,
                                      final ArrowFlightSqlTlsConfig tlsConfig) {
@@ -600,7 +600,7 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
                                                 String targetType,
                                                 ServerStreamListener listener) {
         FlightStream stream = null;
-        // The TLS settings of the FE cover the Arrow Flight servers of the FEs, not the one of a BE
+        // The FEs and the BEs have separate TLS settings
         boolean peerIsFe = "FE".equals(targetType);
 
         try {
@@ -656,36 +656,39 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
         return clientCache.get(clientKey(host, port, peerIsFe), () -> createClient(host, port, peerIsFe));
     }
 
-    // TLS covers the Arrow Flight servers of the FEs. The one of a BE is plaintext.
-    private boolean usesTls(boolean peerIsFe) {
-        return peerIsFe && tlsConfig != null;
-    }
-
-    // A client over TLS and a plaintext one never share a key, so the client made for one kind of node is not used for
-    // the other, also when a ticket names an FE where a BE is expected or the other way around
+    // Clients that connect in a different way never share a key: a plaintext one, one over TLS to an FE, and one over TLS
+    // to a BE. So the client made for one kind of node is not used for the other, also when a ticket names an FE where a
+    // BE is expected or the other way around.
     @VisibleForTesting
     String clientKey(String host, int port, boolean peerIsFe) {
-        return (usesTls(peerIsFe) ? "tls:" : "") + host + ":" + port;
+        String prefix = "";
+        if (peerIsFe && tlsConfig != null) {
+            prefix = "tls:";
+        } else if (!peerIsFe && ArrowFlightSqlBackendTls.isEnabled()) {
+            prefix = "be-tls:";
+        }
+        return prefix + host + ":" + port;
     }
 
     @VisibleForTesting
-    FlightClient createClient(String host, int port, boolean peerIsFe) {
-        return newClient(rootAllocator, host, port, usesTls(peerIsFe) ? tlsConfig : null);
+    FlightClient createClient(String host, int port, boolean peerIsFe) throws IOException {
+        if (!peerIsFe && ArrowFlightSqlBackendTls.isEnabled()) {
+            return ArrowFlightSqlBackendTls.newClient(rootAllocator, host, port);
+        }
+        return newClient(rootAllocator, host, port, peerIsFe ? tlsConfig : null);
     }
 
     /**
-     * Opens a connection to the Arrow Flight server of another node, plaintext if tls is null and over TLS otherwise.
-     * Over TLS, the server's certificate is verified against the CA certificates, or the default trust store of the JVM
-     * if there are none, and if client authentication is required this FE presents its own certificate.
+     * Opens a connection to the Arrow Flight server of another FE, plaintext if tls is null and over TLS otherwise.
+     * Over TLS, the server's certificate is verified against the CA certificates, or the certificate file of this FE if
+     * there are none, and if client authentication is required this FE presents its own certificate.
      */
     static FlightClient newClient(BufferAllocator allocator, String host, int port, ArrowFlightSqlTlsConfig tls) {
         if (tls == null) {
             return FlightClient.builder().allocator(allocator).location(Location.forGrpcInsecure(host, port)).build();
         }
-        FlightClient.Builder builder = FlightClient.builder().allocator(allocator).location(Location.forGrpcTls(host, port));
-        if (tls.getCaCertPem() != null) {
-            builder.trustedCertificates(new ByteArrayInputStream(tls.getCaCertPem()));
-        }
+        FlightClient.Builder builder = FlightClient.builder().allocator(allocator).location(Location.forGrpcTls(host, port))
+                .trustedCertificates(new ByteArrayInputStream(tls.getTrustedCertPem()));
         if (tls.isRequireClientAuth()) {
             builder.clientCertificate(new ByteArrayInputStream(tls.getCertPem()), new ByteArrayInputStream(tls.getKeyPem()));
         }

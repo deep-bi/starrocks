@@ -194,8 +194,9 @@ SET GLOBAL arrow_flight_proxy = 'your-proxy-hostname:Port';
 | `arrow_flight_ssl_enable` | `false` | 是否通过 TLS（`grpc+tls://`）提供 Arrow Flight SQL 服务。如果为 `true`，当 `arrow_flight_ssl_cert_file` 或 `arrow_flight_ssl_key_file` 缺失或无法读取、私钥与证书不匹配，或者证书已过期或尚未生效时，FE 将无法启动。 |
 | `arrow_flight_ssl_cert_file` | 空 | 服务端证书（链）的 PEM 文件。 |
 | `arrow_flight_ssl_key_file` | 空 | 证书私钥的 PEM 文件。私钥必须未加密，格式为 PKCS#8（`-----BEGIN PRIVATE KEY-----`）或 PKCS#1（`-----BEGIN RSA PRIVATE KEY-----`）。 |
-| `arrow_flight_ssl_ca_cert_file` | 空 | 受信任的 CA 证书的 PEM 文件。FE 使用这些证书验证其转发请求的目标 FE。如果为空，则使用 JVM 默认的信任库。如果该文件不包含任何 PEM 证书，FE 将无法启动。 |
+| `arrow_flight_ssl_ca_cert_file` | 空 | 受信任的 CA 证书的 PEM 文件。FE 使用这些证书验证其转发请求的目标 FE；当 `arrow_flight_be_ssl_enable` 为 `true` 时，也用于验证 BE。如果为空，FE 信任 `arrow_flight_ssl_cert_file` 中的证书。 |
 | `arrow_flight_ssl_require_client_auth` | `false` | 是否要求客户端提供由 `arrow_flight_ssl_ca_cert_file` 中某个 CA 签发的证书（双向 TLS）。如果为 `true`，必须设置 `arrow_flight_ssl_ca_cert_file`。 |
+| `arrow_flight_be_ssl_enable` | `false` | FE 是否通过 TLS 连接 BE 和 CN 的 Arrow Flight 服务。 |
 
 示例：
 
@@ -209,13 +210,17 @@ arrow_flight_ssl_key_file = /path/to/server.key
 
 :::note
 
-- 这些配置项为静态配置，FE 在启动时读取证书、私钥和 CA 文件。修改后需重启 FE 才能生效，替换其中任一文件后也需要重启。
+- 这些配置项为静态配置，FE 在启动时读取证书、私钥和 CA 文件。修改后需重启 FE 才能生效，替换其中任一文件后也需要重启。只有在新建到 BE 或 CN 的连接时，FE 才会重新读取这些文件。
+- 在 3.5、4.0 和 4.1 的 deepbi 版本中，`arrow_flight_ssl_cert_file` 名为 `arrow_flight_ssl_certificate_path`，`arrow_flight_ssl_key_file` 名为 `arrow_flight_ssl_private_key_path`。FE 仍然接受这些名称。
+- 这些配置项独立于 HTTP 服务的 `enable_https` 和 `ssl_keystore_*` 配置项。Arrow Flight SQL 读取 PEM 文件，不能使用 JKS keystore。
 - 集群中所有 FE 必须使用相同的设置，因此需要同时切换：如果只有其中一个 FE 使用 TLS，FE 之间转发的请求会失败。
 - FE 将请求转发给另一个 FE 时，会使用该 FE 对外公布的主机名或 IP 地址（通常是 IP 地址）通过 TLS 连接，因此每个 FE 的证书必须对该主机名或 IP 地址有效。客户端也会连接该地址：在启用代理（默认）且未设置 `arrow_flight_proxy` 时，FE 为查询返回的 `FlightInfo` 中的 endpoint 指向该地址，客户端从那里获取结果。如果证书只对客户端登录时使用的名称有效，客户端可以登录，但获取结果会失败。如果 `arrow_flight_ssl_require_client_auth` 为 `true`，FE 会向其他 FE 出示自己的证书，因此该证书还必须可用于客户端认证。
 - 如果设置了 `arrow_flight_proxy`，请添加 `grpcs://` 前缀，使客户端通过 TLS 连接代理，例如 `grpcs://your-proxy-hostname:Port`。
-- 仅覆盖 FE 的 Arrow Flight 服务。FE 到 BE 的 Arrow Flight 服务的连接保持明文，禁用代理时客户端到 BE 的连接同样是明文。
+- 如果 `arrow_flight_ssl_ca_cert_file` 为空，每个 FE 连接其他 FE 时只信任自己的 `arrow_flight_ssl_cert_file` 中的证书。此时所有 FE 必须使用相同的证书，或使用由该文件中某个 CA 签发的证书。
 
 :::
+
+如需让 FE 通过 TLS 连接 BE 和 CN，请先在 BE 和 CN 上启用 TLS，然后在 **fe.conf** 中将 `arrow_flight_be_ssl_enable` 设置为 `true`。该配置项独立于 `arrow_flight_ssl_enable`，后者仅覆盖到 FE 的连接。如果 BE 和 CN 未使用 TLS，请保持为 `false`。如果该配置项与 BE 和 CN 的设置不一致，FE 将无法从它们读取结果。
 
 #### 建立连接
 

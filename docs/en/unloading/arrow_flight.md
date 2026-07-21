@@ -164,7 +164,7 @@ If your BE nodes are not directly accessible from client applications (for examp
 The proxy feature is controlled by two global variables: 
 
 - `arrow_flight_proxy_enabled`: Controls whether proxy mode is enabled. Default is `true`. When enabled, there is a slight performance overhead.
-- `arrow_flight_proxy`: Specifies the proxy hostname. If empty (default), the current FE node acts as the proxy. You can set this to a specific hostname if using a different proxy endpoint.
+- `arrow_flight_proxy`: Specifies the proxy endpoint. If empty (default), the current FE node acts as the proxy. You can set this to a specific `hostname:port` if using a different proxy endpoint.
 
 To configure these variables globally for all sessions:
 
@@ -172,14 +172,18 @@ To configure these variables globally for all sessions:
 -- Enable or disable proxy mode (enabled by default)
 SET GLOBAL arrow_flight_proxy_enabled = true;
 
--- Set a specific proxy hostname (optional, defaults to current FE)
-SET GLOBAL arrow_flight_proxy = 'your-proxy-hostname:Port';
+-- Set a specific proxy endpoint (optional, defaults to current FE)
+SET GLOBAL arrow_flight_proxy = 'your-proxy-hostname:port';
+
+-- Or, if the proxy endpoint uses TLS:
+SET GLOBAL arrow_flight_proxy = 'grpcs://your-proxy-hostname:port';
 ```
 
 :::note
 
 - The proxy feature is enabled by default, which may result in 8-10% lower throughput compared to direct BE connections. If your clients have direct network access to BE nodes, or you have limited memory resources on the FE side, you can disable the proxy to achieve optimal performance: `SET GLOBAL arrow_flight_proxy_enabled = false;`.
 - When `arrow_flight_proxy` is empty, tickets will automatically route through the FE node that the client initially connected to.
+- **`arrow_flight_proxy` accepts only `hostname:port`, `grpc://hostname:port`, or `grpcs://hostname:port`.** This is a separate, StarRocks-specific format from the `grpc+tls://` scheme used for client connection URIs (see [Enable TLS](#enable-tls-optional)). `grpc+tls://` is **not** accepted here and will fail with `Expected format 'hostname:port' or 'grpcs://hostname:port'`. Use `grpcs://`, not `grpc+tls://`, to point the proxy at a TLS-enabled endpoint.
 - **Important**: The `arrow_flight_proxy` and `arrow_flight_proxy_enabled` settings should be configured globally using `SET GLOBAL`. Session-level settings are not supported.
 - **Session restart required**: Changing the proxy settings only affects new sessions. Existing Arrow Flight SQL sessions will continue using their original settings until they reconnect.
 
@@ -194,8 +198,9 @@ By default, the FE serves Arrow Flight SQL over plaintext `grpc://`, so the cred
 | `arrow_flight_ssl_enable` | `false` | Whether to serve Arrow Flight SQL over TLS (`grpc+tls://`). If it is `true`, the FE does not start when `arrow_flight_ssl_cert_file` or `arrow_flight_ssl_key_file` is missing or can't be read, when the key doesn't belong to the certificate, or when the certificate has expired or is not valid yet. |
 | `arrow_flight_ssl_cert_file` | Empty | The PEM file with the certificate (chain) of the server. |
 | `arrow_flight_ssl_key_file` | Empty | The PEM file with the private key of the certificate. The key must be unencrypted, in PKCS#8 (`-----BEGIN PRIVATE KEY-----`) or PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`) format. |
-| `arrow_flight_ssl_ca_cert_file` | Empty | The PEM file with the CA certificates to trust. An FE uses them to verify the FEs it forwards requests to. If it is empty, the default trust store of the JVM is used. The FE does not start if the file holds no PEM certificate. |
+| `arrow_flight_ssl_ca_cert_file` | Empty | The PEM file with the CA certificates to trust. An FE uses them to verify the FEs it forwards requests to, and the BEs if `arrow_flight_be_ssl_enable` is `true`. If it is empty, the FE trusts the certificates in `arrow_flight_ssl_cert_file`. |
 | `arrow_flight_ssl_require_client_auth` | `false` | Whether to require clients to present a certificate signed by one of the CAs in `arrow_flight_ssl_ca_cert_file` (mutual TLS). If it is `true`, `arrow_flight_ssl_ca_cert_file` must be set. |
+| `arrow_flight_be_ssl_enable` | `false` | Whether the FE connects to the Arrow Flight servers of the BEs and CNs over TLS. |
 
 Example:
 
@@ -209,13 +214,17 @@ arrow_flight_ssl_key_file = /path/to/server.key
 
 :::note
 
-- These items are static, and the FE reads the certificate, key and CA files when it starts. Restart the FE for a change to take effect, also after you replace one of the files.
+- These items are static, and the FE reads the certificate, key and CA files when it starts. Restart the FE for a change to take effect, also after you replace one of the files. Only for a new connection to a BE or CN does the FE read the files again.
+- In the 3.5, 4.0, and 4.1 deepbi releases, `arrow_flight_ssl_cert_file` is named `arrow_flight_ssl_certificate_path`, and `arrow_flight_ssl_key_file` is named `arrow_flight_ssl_private_key_path`. The FE still accepts these names.
+- These items are independent of `enable_https` and the `ssl_keystore_*` items of the HTTP server. Arrow Flight SQL reads PEM files and can't use a JKS keystore.
 - All FEs of a cluster must use the same setting, so switch them together: a request that an FE forwards to another FE fails if only one of them uses TLS.
 - An FE that forwards a request to another FE connects to it over TLS, by the host name or IP address that FE advertises (usually its IP address), so the certificate of each FE must be valid for it. Clients connect to that address too: with the proxy enabled (the default) and `arrow_flight_proxy` not set, the endpoints of the `FlightInfo` that an FE returns for a query point to it, and clients fetch the results from there. A certificate that is valid only for the name that a client logs in with lets the client log in, but fetching the results fails. If `arrow_flight_ssl_require_client_auth` is `true`, the FE presents its own certificate to the other FEs, so the certificate must also be valid for client authentication.
-- If you set `arrow_flight_proxy`, prefix it with `grpcs://` so that clients connect to the proxy over TLS, for example `grpcs://your-proxy-hostname:Port`.
-- Only the Arrow Flight server of the FE is covered. The connection from an FE to the Arrow Flight server of a BE stays plaintext, and so does the one from a client to a BE when the proxy is disabled.
+- If you set `arrow_flight_proxy`, prefix it with `grpcs://` so that clients connect to the proxy over TLS, for example `grpcs://your-proxy-hostname:port`.
+- If `arrow_flight_ssl_ca_cert_file` is empty, each FE trusts only the certificates in its own `arrow_flight_ssl_cert_file` when it connects to other FEs. All FEs must then use the same certificate, or certificates signed by a CA that is in this file.
 
 :::
+
+To have the FE connect to the BEs and CNs over TLS, enable TLS on the BEs and CNs first, and then set `arrow_flight_be_ssl_enable` to `true` in **fe.conf**. This item is independent of `arrow_flight_ssl_enable`, which covers only the connections to an FE. Leave it at `false` if the BEs and CNs run without TLS. If it doesn't match the setting of the BEs and CNs, the FE can't read results from them.
 
 #### Establish connection
 

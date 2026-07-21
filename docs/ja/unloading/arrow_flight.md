@@ -194,8 +194,9 @@ SET GLOBAL arrow_flight_proxy = 'your-proxy-hostname:Port';
 | `arrow_flight_ssl_enable` | `false` | Arrow Flight SQL を TLS（`grpc+tls://`）で提供するかどうか。`true` の場合、`arrow_flight_ssl_cert_file` または `arrow_flight_ssl_key_file` が存在しない、読み取れない、秘密鍵が証明書と一致しない、または証明書の有効期限が切れているかまだ有効でないと、FE は起動しません。 |
 | `arrow_flight_ssl_cert_file` | 空 | サーバーの証明書（チェーン）を含む PEM ファイル。 |
 | `arrow_flight_ssl_key_file` | 空 | 証明書の秘密鍵を含む PEM ファイル。秘密鍵は暗号化されておらず、PKCS#8（`-----BEGIN PRIVATE KEY-----`）または PKCS#1（`-----BEGIN RSA PRIVATE KEY-----`）形式である必要があります。 |
-| `arrow_flight_ssl_ca_cert_file` | 空 | 信頼する CA 証明書を含む PEM ファイル。FE は、リクエストの転送先の FE を検証するためにこれらを使用します。空の場合は、JVM のデフォルトのトラストストアが使用されます。ファイルに PEM 証明書が含まれていない場合、FE は起動しません。 |
+| `arrow_flight_ssl_ca_cert_file` | 空 | 信頼する CA 証明書を含む PEM ファイル。FE は、リクエストの転送先の FE を検証するためにこれらを使用します。`arrow_flight_be_ssl_enable` が `true` の場合は、BE の検証にも使用します。空の場合、FE は `arrow_flight_ssl_cert_file` の証明書を信頼します。 |
 | `arrow_flight_ssl_require_client_auth` | `false` | クライアントに、`arrow_flight_ssl_ca_cert_file` 内のいずれかの CA によって署名された証明書の提示を要求するかどうか（相互 TLS）。`true` の場合は、`arrow_flight_ssl_ca_cert_file` を設定する必要があります。 |
+| `arrow_flight_be_ssl_enable` | `false` | FE が BE と CN の Arrow Flight サーバーに TLS で接続するかどうか。 |
 
 例:
 
@@ -209,13 +210,17 @@ arrow_flight_ssl_key_file = /path/to/server.key
 
 :::note
 
-- これらの項目は静的で、FE は起動時に証明書、秘密鍵、CA のファイルを読み込みます。変更を反映するには FE を再起動します。いずれかのファイルを置き換えた場合も同様です。
+- これらの項目は静的で、FE は起動時に証明書、秘密鍵、CA のファイルを読み込みます。変更を反映するには FE を再起動します。いずれかのファイルを置き換えた場合も同様です。FE がファイルを読み直すのは、BE または CN への新しい接続を開くときだけです。
+- 3.5、4.0、4.1 の deepbi リリースでは、`arrow_flight_ssl_cert_file` の名前は `arrow_flight_ssl_certificate_path`、`arrow_flight_ssl_key_file` の名前は `arrow_flight_ssl_private_key_path` です。FE は引き続きこれらの名前も受け付けます。
+- これらの項目は、HTTP サーバーの `enable_https` や `ssl_keystore_*` の項目とは独立しています。Arrow Flight SQL は PEM ファイルを読み込み、JKS キーストアは使用できません。
 - クラスターのすべての FE で同じ設定を使用する必要があるため、まとめて切り替えてください。一部の FE だけが TLS を使用していると、FE 間で転送されるリクエストは失敗します。
 - FE が別の FE にリクエストを転送するときは、その FE が公開しているホスト名または IP アドレス（通常は IP アドレス）を使用して TLS で接続するため、各 FE の証明書はそれに対して有効でなければなりません。クライアントもこのアドレスに接続します。プロキシが有効（デフォルト）で `arrow_flight_proxy` が設定されていない場合、FE がクエリに対して返す `FlightInfo` のエンドポイントはこのアドレスを指し、クライアントはそこから結果を取得します。クライアントがログインに使用する名前に対してのみ有効な証明書では、ログインはできますが、結果の取得に失敗します。`arrow_flight_ssl_require_client_auth` が `true` の場合、FE は他の FE に自身の証明書を提示するため、その証明書はクライアント認証にも有効である必要があります。
 - `arrow_flight_proxy` を設定する場合は、クライアントが TLS でプロキシに接続できるように `grpcs://` を前置してください。例: `grpcs://your-proxy-hostname:Port`
-- FE の Arrow Flight サーバーのみが対象です。FE から BE の Arrow Flight サーバーへの接続は平文のままで、プロキシが無効な場合のクライアントから BE への接続も同様です。
+- `arrow_flight_ssl_ca_cert_file` が空の場合、各 FE は他の FE に接続するときに、自身の `arrow_flight_ssl_cert_file` の証明書だけを信頼します。この場合、すべての FE で同じ証明書、またはこのファイルに含まれる CA によって署名された証明書を使用する必要があります。
 
 :::
+
+FE が BE と CN に TLS で接続するようにするには、まず BE と CN で TLS を有効にし、次に **fe.conf** で `arrow_flight_be_ssl_enable` を `true` に設定します。この項目は、FE への接続だけを対象とする `arrow_flight_ssl_enable` とは独立しています。BE と CN が TLS を使用していない場合は `false` のままにします。この項目が BE と CN の設定と一致しない場合、FE はそれらから結果を読み取れません。
 
 #### 接続を確立する
 

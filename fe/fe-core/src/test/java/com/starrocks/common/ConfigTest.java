@@ -95,6 +95,27 @@ public class ConfigTest {
     }
 
     @Test
+    public void testArrowFlightTlsConfigsReadOldDeepbiNames(@TempDir Path dir) throws Exception {
+        Path propFile = dir.resolve("fe_old_flight_names.conf");
+        Files.writeString(propFile, "arrow_flight_ssl_certificate_path = /certs/fe.crt\n"
+                + "arrow_flight_ssl_private_key_path = /certs/fe.key\n");
+        try {
+            config.init(propFile.toFile().getAbsolutePath());
+            Assertions.assertEquals("/certs/fe.crt", Config.arrow_flight_ssl_cert_file);
+            Assertions.assertEquals("/certs/fe.key", Config.arrow_flight_ssl_key_file);
+
+            // the new name wins if fe.conf has both
+            Files.writeString(propFile, "arrow_flight_ssl_certificate_path = /certs/fe.crt\n"
+                    + "arrow_flight_ssl_cert_file = /certs/new.crt\n");
+            config.init(propFile.toFile().getAbsolutePath());
+            Assertions.assertEquals("/certs/new.crt", Config.arrow_flight_ssl_cert_file);
+        } finally {
+            Config.arrow_flight_ssl_cert_file = "";
+            Config.arrow_flight_ssl_key_file = "";
+        }
+    }
+
+    @Test
     public void testMultiAlias() throws Exception {
         ConfigForTest configForTest = new ConfigForTest();
         URL resource = getClass().getClassLoader().getResource("conf/config_test3.properties");

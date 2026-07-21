@@ -14,6 +14,7 @@
 
 package com.starrocks.service.arrow.flight.sql;
 
+import com.starrocks.common.Config;
 import com.starrocks.service.arrow.flight.sql.session.ArrowFlightSqlSessionManager;
 import org.apache.arrow.flight.FlightClient;
 import org.apache.arrow.flight.FlightRuntimeException;
@@ -31,12 +32,13 @@ import java.nio.file.Path;
 import static com.starrocks.service.arrow.flight.sql.ArrowFlightTestSupport.ping;
 import static com.starrocks.service.arrow.flight.sql.ArrowFlightTestSupport.startPingServer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 /**
- * The TLS settings of the FE apply to the connections it opens to other FEs, and not to the ones to a BE, whose
- * Arrow Flight server doesn't speak TLS.
+ * The TLS settings of the FE apply to the connections it opens to other FEs. The ones to a BE use TLS only with
+ * arrow_flight_be_ssl_enable.
  */
 public class ArrowFlightSqlServiceImplTlsTest {
 
@@ -52,6 +54,9 @@ public class ArrowFlightSqlServiceImplTlsTest {
 
     @AfterEach
     public void tearDown() {
+        Config.arrow_flight_be_ssl_enable = false;
+        Config.arrow_flight_ssl_cert_file = "";
+        Config.arrow_flight_ssl_ca_cert_file = "";
         allocator.close();
     }
 
@@ -71,7 +76,7 @@ public class ArrowFlightSqlServiceImplTlsTest {
             try (FlightClient toBe = service.createClient("localhost", be.getPort(), false)) {
                 assertEquals("pong", ping(toBe));
             }
-            // a BE is never reached over TLS, even if TLS is enabled
+            // a BE is reached over plaintext while arrow_flight_be_ssl_enable is off, even if the FEs use TLS
             try (FlightClient plaintext = service.createClient("localhost", fe.getPort(), false)) {
                 assertThrows(FlightRuntimeException.class, () -> ping(plaintext));
             }
@@ -88,6 +93,76 @@ public class ArrowFlightSqlServiceImplTlsTest {
         try (FlightServer fe = startPingServer(allocator, null);
                 FlightClient toFe = service.createClient("localhost", fe.getPort(), true)) {
             assertEquals("pong", ping(toFe));
+        } finally {
+            service.close();
+        }
+    }
+
+    // Without a CA file, the FEs trust the certificates in the certificate file of this FE
+    @Test
+    public void testFesTrustTheirCertificateFileWithoutCaFile() throws Exception {
+        ArrowFlightTestSupport.PemFiles pem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "fe");
+        ArrowFlightSqlTlsConfig tls = new ArrowFlightSqlTlsConfig(pem.cert.toString(), pem.key.toString(), "", false);
+        ArrowFlightSqlServiceImpl service = new ArrowFlightSqlServiceImpl(
+                mock(ArrowFlightSqlSessionManager.class), Location.forGrpcTls("localhost", 1234), tls);
+
+        try (FlightServer fe = startPingServer(allocator, tls);
+                FlightClient toFe = service.createClient("localhost", fe.getPort(), true)) {
+            assertEquals("pong", ping(toFe));
+        } finally {
+            service.close();
+        }
+    }
+
+    // arrow_flight_be_ssl_enable works while the FEs use no TLS
+    @Test
+    public void testBePeersUseTls() throws Exception {
+        ArrowFlightTestSupport.PemFiles bePem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "be");
+        ArrowFlightTestSupport.PemFiles otherPem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "other");
+        ArrowFlightSqlTlsConfig beTls = new ArrowFlightSqlTlsConfig(
+                bePem.cert.toString(), bePem.key.toString(), "", false);
+        ArrowFlightSqlServiceImpl service = new ArrowFlightSqlServiceImpl(
+                mock(ArrowFlightSqlSessionManager.class), Location.forGrpcInsecure("localhost", 1234));
+        Config.arrow_flight_be_ssl_enable = true;
+
+        try (FlightServer fe = startPingServer(allocator, null);
+                FlightServer be = startPingServer(allocator, beTls)) {
+            try (FlightClient toFe = service.createClient("localhost", fe.getPort(), true)) {
+                assertEquals("pong", ping(toFe));
+            }
+
+            // without a CA file, the certificate file of the FE holds the certificates to trust
+            Config.arrow_flight_ssl_cert_file = bePem.cert.toString();
+            try (FlightClient toBe = service.createClient("localhost", be.getPort(), false)) {
+                assertEquals("pong", ping(toBe));
+            }
+
+            // the CA file goes first
+            Config.arrow_flight_ssl_ca_cert_file = otherPem.cert.toString();
+            try (FlightClient untrusting = service.createClient("localhost", be.getPort(), false)) {
+                assertThrows(FlightRuntimeException.class, () -> ping(untrusting));
+            }
+            Config.arrow_flight_ssl_cert_file = otherPem.cert.toString();
+            Config.arrow_flight_ssl_ca_cert_file = bePem.cert.toString();
+            try (FlightClient toBe = service.createClient("localhost", be.getPort(), false)) {
+                assertEquals("pong", ping(toBe));
+            }
+        } finally {
+            service.close();
+        }
+    }
+
+    // A client made for an FE must not serve a BE at the same address, also if both use TLS
+    @Test
+    public void testFeAndBeClientsDoNotShareAKey() throws Exception {
+        ArrowFlightTestSupport.PemFiles pem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "fe");
+        ArrowFlightSqlTlsConfig tls = new ArrowFlightSqlTlsConfig(pem.cert.toString(), pem.key.toString(), "", false);
+        ArrowFlightSqlServiceImpl service = new ArrowFlightSqlServiceImpl(
+                mock(ArrowFlightSqlSessionManager.class), Location.forGrpcTls("localhost", 1234), tls);
+        try {
+            assertNotEquals(service.clientKey("host", 9400, true), service.clientKey("host", 9400, false));
+            Config.arrow_flight_be_ssl_enable = true;
+            assertNotEquals(service.clientKey("host", 9400, true), service.clientKey("host", 9400, false));
         } finally {
             service.close();
         }

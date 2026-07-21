@@ -140,6 +140,24 @@ public class ArrowFlightSqlServiceTest {
         }
     }
 
+    // The FE needs a file with the certificates to trust when it connects to the BEs over TLS, also if it uses no TLS itself
+    @Test
+    public void testBeTlsWithoutTrustedCertificateFails() {
+        Config.arrow_flight_be_ssl_enable = true;
+        try {
+            IllegalArgumentException e =
+                    assertThrows(IllegalArgumentException.class, () -> new ArrowFlightSqlService(1234));
+            assertTrue(e.getMessage().contains("arrow_flight_ssl_cert_file=[]"), e.getMessage());
+
+            Config.arrow_flight_ssl_ca_cert_file = "/nonexistent/ca.pem";
+            e = assertThrows(IllegalArgumentException.class, () -> new ArrowFlightSqlService(1234));
+            assertTrue(e.getMessage().contains("arrow_flight_ssl_ca_cert_file=[/nonexistent/ca.pem]"), e.getMessage());
+        } finally {
+            Config.arrow_flight_be_ssl_enable = false;
+            Config.arrow_flight_ssl_ca_cert_file = "";
+        }
+    }
+
     @Test
     public void testTls() throws Exception {
         ArrowFlightTestSupport.PemFiles pem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "fe");

@@ -36,7 +36,7 @@ import java.util.Optional;
  * TLS settings of the Arrow Flight SQL server of the FE, taken from the {@code arrow_flight_ssl_*} configs.
  *
  * <p>They secure the FE's own server and the clients the FE opens to other FEs when it forwards requests.
- * The Arrow Flight server of a BE is not covered, so the connections from the FE to a BE stay plaintext.
+ * The connections from the FE to the BEs are not covered, see {@link ArrowFlightSqlBackendTls}.
  *
  * <p>The certificate, key and CA files are read and checked once, when the settings are created, so that a setting
  * that can't work stops the FE from starting instead of failing the handshakes later. The server and every client to
@@ -132,6 +132,14 @@ public final class ArrowFlightSqlTlsConfig {
     /** The CA certificates to trust, PEM, or null if arrow_flight_ssl_ca_cert_file is not set */
     public byte[] getCaCertPem() {
         return caCertPem;
+    }
+
+    /**
+     * The certificates to trust when connecting to another FE, PEM: the CA certificates, or the certificate chain of this
+     * FE if arrow_flight_ssl_ca_cert_file is not set
+     */
+    byte[] getTrustedCertPem() {
+        return caCertPem == null ? certPem : caCertPem;
     }
 
     public boolean isRequireClientAuth() {
