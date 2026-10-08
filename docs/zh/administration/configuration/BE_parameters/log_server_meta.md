@@ -167,6 +167,51 @@ SELECT * FROM information_schema.be_configs [WHERE NAME LIKE "%<name_pattern>%"]
 - 描述：TCP 端口，用于 BE 的 Arrow Flight SQL 服务器。将其设置为 `-1` 以禁用 Arrow Flight 服务。在非 macOS 构建中，BE 在启动期间会调用通过该端口启动 Arrow Flight SQL Server；如果端口不可用，服务器启动会失败并且 BE 进程退出。配置的端口会在心跳负载中上报给 FE。
 - 引入版本：v3.4.0, v3.5.0
 
+### arrow_flight_ssl_ca_cert_file
+
+- 默认值：空字符串
+- 类型：String
+- 单位：-
+- 是否动态：否
+- 描述：PEM 文件，包含 BE 的 Arrow Flight SQL 服务用于验证客户端证书的 CA 证书。如果 `arrow_flight_ssl_require_client_auth` 为 `true`，则必须设置。
+- 引入版本：3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_cert_file
+
+- 默认值：空字符串
+- 类型：String
+- 单位：-
+- 是否动态：否
+- 描述：BE 的 Arrow Flight SQL 服务的证书的 PEM 文件。如果 `arrow_flight_ssl_enable` 为 `true`，则必须设置。
+- 引入版本：3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_enable
+
+- 默认值：false
+- 类型：Boolean
+- 单位：-
+- 是否动态：否
+- 描述：BE 的 Arrow Flight SQL 服务是否使用 TLS。如果为 `true`，必须设置 `arrow_flight_ssl_cert_file` 和 `arrow_flight_ssl_key_file` 且文件可读，否则 BE 无法启动。FE 的 `arrow_flight_be_ssl_enable` 需要设置为相同的值。
+- 引入版本：3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_key_file
+
+- 默认值：空字符串
+- 类型：String
+- 单位：-
+- 是否动态：否
+- 描述：`arrow_flight_ssl_cert_file` 的私钥的 PEM 文件。如果 `arrow_flight_ssl_enable` 为 `true`，则必须设置。
+- 引入版本：3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_require_client_auth
+
+- 默认值：false
+- 类型：Boolean
+- 单位：-
+- 是否动态：否
+- 描述：BE 的 Arrow Flight SQL 服务是否要求客户端（包括 FE）出示由 `arrow_flight_ssl_ca_cert_file` 中的 CA 签发的证书（双向 TLS）。仅当 `arrow_flight_ssl_enable` 为 `true` 时生效。
+- 引入版本：3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
 ### be_exit_after_disk_write_hang_second
 
 - 默认值：60

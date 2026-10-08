@@ -224,7 +224,17 @@ arrow_flight_ssl_key_file = /path/to/server.key
 
 :::
 
-To have the FE connect to the BEs and CNs over TLS, enable TLS on the BEs and CNs first, and then set `arrow_flight_be_ssl_enable` to `true` in **fe.conf**. This item is independent of `arrow_flight_ssl_enable`, which covers only the connections to an FE. Leave it at `false` if the BEs and CNs run without TLS. If it doesn't match the setting of the BEs and CNs, the FE can't read results from them.
+To enable TLS for the Arrow Flight SQL server of a BE or CN, set the following items in **be.conf** and restart the BE. They are independent of the items in **fe.conf** that have the same names.
+
+| Configuration item | Default | Description |
+| --- | --- | --- |
+| `arrow_flight_ssl_enable` | `false` | Whether the Arrow Flight SQL server of the BE uses TLS. If it is `true`, `arrow_flight_ssl_cert_file` and `arrow_flight_ssl_key_file` must be set. |
+| `arrow_flight_ssl_cert_file` | Empty | The PEM file with the certificate of the server. |
+| `arrow_flight_ssl_key_file` | Empty | The PEM file with the private key of the certificate. |
+| `arrow_flight_ssl_ca_cert_file` | Empty | The PEM file with the CA certificates used to verify client certificates. |
+| `arrow_flight_ssl_require_client_auth` | `false` | Whether to require client certificates (mutual TLS). If it is `true`, `arrow_flight_ssl_ca_cert_file` must be set. |
+
+Then set `arrow_flight_be_ssl_enable` to `true` in **fe.conf**, so that the FE connects to the BEs and CNs over TLS. This item is independent of `arrow_flight_ssl_enable` in **fe.conf**, which covers only the connections to an FE. All BEs and CNs must use the same setting. If `arrow_flight_be_ssl_enable` doesn't match it, or the FE doesn't trust their certificates, the FE can't read results from them.
 
 #### Establish connection
 

@@ -220,7 +220,17 @@ arrow_flight_ssl_key_file = /path/to/server.key
 
 :::
 
-如需让 FE 通过 TLS 连接 BE 和 CN，请先在 BE 和 CN 上启用 TLS，然后在 **fe.conf** 中将 `arrow_flight_be_ssl_enable` 设置为 `true`。该配置项独立于 `arrow_flight_ssl_enable`，后者仅覆盖到 FE 的连接。如果 BE 和 CN 未使用 TLS，请保持为 `false`。如果该配置项与 BE 和 CN 的设置不一致，FE 将无法从它们读取结果。
+如需为 BE 或 CN 的 Arrow Flight SQL 服务启用 TLS，请在 **be.conf** 中设置以下配置项并重启 BE。它们独立于 **fe.conf** 中的同名配置项。
+
+| 配置项 | 默认值 | 描述 |
+| --- | --- | --- |
+| `arrow_flight_ssl_enable` | `false` | BE 的 Arrow Flight SQL 服务是否使用 TLS。如果为 `true`，必须设置 `arrow_flight_ssl_cert_file` 和 `arrow_flight_ssl_key_file`。 |
+| `arrow_flight_ssl_cert_file` | 空 | 服务端证书的 PEM 文件。 |
+| `arrow_flight_ssl_key_file` | 空 | 证书私钥的 PEM 文件。 |
+| `arrow_flight_ssl_ca_cert_file` | 空 | 用于验证客户端证书的 CA 证书的 PEM 文件。 |
+| `arrow_flight_ssl_require_client_auth` | `false` | 是否要求客户端提供证书（双向 TLS）。如果为 `true`，必须设置 `arrow_flight_ssl_ca_cert_file`。 |
+
+然后在 **fe.conf** 中将 `arrow_flight_be_ssl_enable` 设置为 `true`，使 FE 通过 TLS 连接 BE 和 CN。该配置项独立于 **fe.conf** 中的 `arrow_flight_ssl_enable`，后者仅覆盖到 FE 的连接。所有 BE 和 CN 必须使用相同的设置。如果 `arrow_flight_be_ssl_enable` 与该设置不一致，或者 FE 不信任它们的证书，FE 将无法从它们读取结果。
 
 #### 建立连接
 

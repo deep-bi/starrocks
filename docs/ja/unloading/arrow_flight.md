@@ -220,7 +220,17 @@ arrow_flight_ssl_key_file = /path/to/server.key
 
 :::
 
-FE が BE と CN に TLS で接続するようにするには、まず BE と CN で TLS を有効にし、次に **fe.conf** で `arrow_flight_be_ssl_enable` を `true` に設定します。この項目は、FE への接続だけを対象とする `arrow_flight_ssl_enable` とは独立しています。BE と CN が TLS を使用していない場合は `false` のままにします。この項目が BE と CN の設定と一致しない場合、FE はそれらから結果を読み取れません。
+BE または CN の Arrow Flight SQL サーバーで TLS を有効にするには、**be.conf** に次の設定項目を指定し、BE を再起動します。これらは、**fe.conf** にある同じ名前の項目とは独立しています。
+
+| 設定項目 | デフォルト | 説明 |
+| --- | --- | --- |
+| `arrow_flight_ssl_enable` | `false` | BE の Arrow Flight SQL サーバーが TLS を使用するかどうか。`true` の場合は、`arrow_flight_ssl_cert_file` と `arrow_flight_ssl_key_file` を設定する必要があります。 |
+| `arrow_flight_ssl_cert_file` | 空 | サーバーの証明書を含む PEM ファイル。 |
+| `arrow_flight_ssl_key_file` | 空 | 証明書の秘密鍵を含む PEM ファイル。 |
+| `arrow_flight_ssl_ca_cert_file` | 空 | クライアント証明書の検証に使用する CA 証明書を含む PEM ファイル。 |
+| `arrow_flight_ssl_require_client_auth` | `false` | クライアント証明書を要求するかどうか（相互 TLS）。`true` の場合は、`arrow_flight_ssl_ca_cert_file` を設定する必要があります。 |
+
+次に、FE が BE と CN に TLS で接続するように、**fe.conf** で `arrow_flight_be_ssl_enable` を `true` に設定します。この項目は、FE への接続だけを対象とする **fe.conf** の `arrow_flight_ssl_enable` とは独立しています。すべての BE と CN で同じ設定を使用する必要があります。`arrow_flight_be_ssl_enable` がその設定と一致しない場合、または FE が BE と CN の証明書を信頼していない場合、FE はそれらから結果を読み取れません。
 
 #### 接続を確立する
 

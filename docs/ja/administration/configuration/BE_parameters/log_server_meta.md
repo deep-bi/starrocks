@@ -152,6 +152,51 @@ SELECT * FROM information_schema.be_configs [WHERE NAME LIKE "%<name_pattern>%"]
 - 説明: BE の Arrow Flight SQL サーバー用の TCP ポート。Arrow Flight サービスを無効化するには `-1` に設定します。macOS 以外のビルドでは、BE は起動時に Arrow Flight SQL Server を呼び出します。ポートが利用できない場合、サーバーの起動は失敗し BE プロセスは終了します。設定されたポートは HeartBeat Payload で FE に報告されます。BE を起動する前に `be.conf` でこの値を設定してください。
 - 導入バージョン: v3.4.0, v3.5.0
 
+### arrow_flight_ssl_ca_cert_file
+
+- デフォルト: 空文字列
+- タイプ: String
+- 単位: -
+- 変更可能: いいえ
+- 説明: BE の Arrow Flight SQL サーバーがクライアント証明書の検証に使用する CA 証明書を含む PEM ファイル。`arrow_flight_ssl_require_client_auth` が `true` の場合は必須です。
+- 導入バージョン: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_cert_file
+
+- デフォルト: 空文字列
+- タイプ: String
+- 単位: -
+- 変更可能: いいえ
+- 説明: BE の Arrow Flight SQL サーバーの証明書を含む PEM ファイル。`arrow_flight_ssl_enable` が `true` の場合は必須です。
+- 導入バージョン: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_enable
+
+- デフォルト: false
+- タイプ: Boolean
+- 単位: -
+- 変更可能: いいえ
+- 説明: BE の Arrow Flight SQL サーバーが TLS を使用するかどうか。`true` の場合、`arrow_flight_ssl_cert_file` と `arrow_flight_ssl_key_file` が設定され、読み取り可能でなければ、BE は起動しません。FE の `arrow_flight_be_ssl_enable` にも同じ値を設定する必要があります。
+- 導入バージョン: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_key_file
+
+- デフォルト: 空文字列
+- タイプ: String
+- 単位: -
+- 変更可能: いいえ
+- 説明: `arrow_flight_ssl_cert_file` の秘密鍵を含む PEM ファイル。`arrow_flight_ssl_enable` が `true` の場合は必須です。
+- 導入バージョン: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
+### arrow_flight_ssl_require_client_auth
+
+- デフォルト: false
+- タイプ: Boolean
+- 単位: -
+- 変更可能: いいえ
+- 説明: BE の Arrow Flight SQL サーバーが、`arrow_flight_ssl_ca_cert_file` に含まれる CA によって署名された証明書の提示を、FE を含むクライアントに要求するかどうか（相互 TLS）。`arrow_flight_ssl_enable` が `true` の場合にのみ有効です。
+- 導入バージョン: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
 ### be_exit_after_disk_write_hang_second
 
 - デフォルト: 60
