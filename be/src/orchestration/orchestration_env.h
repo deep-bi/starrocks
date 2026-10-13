@@ -21,6 +21,7 @@
 namespace starrocks {
 
 class ExecEnv;
+class LoadChannelMgr;
 class MetricRegistry;
 class StreamLoadExecutor;
 
@@ -39,7 +40,9 @@ public:
     OrchestrationEnv();
     ~OrchestrationEnv();
 
-    Status init(ExecEnv* exec_env, MetricRegistry* metrics, StreamLoadExecutor* stream_load_executor);
+    // load_channel_mgr is not owned and must outlive this object. wait_for_finish() waits for its channels.
+    Status init(ExecEnv* exec_env, MetricRegistry* metrics, StreamLoadExecutor* stream_load_executor,
+                const LoadChannelMgr* load_channel_mgr);
     void wait_for_finish();
     void stop();
     void destroy();
@@ -59,6 +62,7 @@ private:
     size_t _get_running_fragments_count() const;
 
     ExecEnv* _exec_env = nullptr;
+    const LoadChannelMgr* _load_channel_mgr = nullptr;
     std::unique_ptr<FragmentMgr> _fragment_mgr;
     std::unique_ptr<OrchestrationMetrics> _metrics;
     std::unique_ptr<RuntimeFilterWorker> _runtime_filter_worker;

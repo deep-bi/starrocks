@@ -24,6 +24,7 @@ set(ORCHESTRATION_FILES
     plan_fragment_executor.cpp
     query_orchestrator.cpp
     routine_load_task_executor.cpp
+    running_work.cpp
     runtime_filter_delivery.cpp
     runtime_filter_worker.cpp
     stream_load_orchestrator.cpp

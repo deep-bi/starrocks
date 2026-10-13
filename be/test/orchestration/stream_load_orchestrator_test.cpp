@@ -16,11 +16,23 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+
 #include "base/testutil/assert.h"
 #include "base/testutil/sync_point.h"
 #include "base/utility/defer_op.h"
+#include "common/process_exit.h"
 #include "compute_env/load/stream_load_context.h"
 #include "exec/exec_env.h"
+
+namespace starrocks {
+
+// defined in common/process_exit.cpp
+extern std::atomic<bool> k_starrocks_exit;
+extern std::atomic<bool> k_starrocks_force_reject;
+extern std::atomic<int64_t> k_starrocks_exit_start_ms;
+
+} // namespace starrocks
 
 namespace starrocks::orchestration {
 
@@ -37,10 +49,45 @@ TEST(StreamLoadOrchestratorTest, execute_plan_fragment_preserves_be_test_sync_po
         SyncPoint::GetInstance()->DisableProcessing();
     });
 
-    ASSERT_OK(stream_load_orchestrator.execute_plan_fragment(&ctx));
+    ASSERT_OK(stream_load_orchestrator.execute_plan_fragment(&ctx, false));
     auto status = ctx.future.get();
     ASSERT_TRUE(status.is_internal_error());
     ASSERT_EQ("TestFail", status.message());
+}
+
+TEST(StreamLoadOrchestratorTest, execute_plan_fragment_rejects_when_force_reject) {
+    ASSERT_TRUE(set_process_exit());
+    force_reject_exec_plan_fragment();
+    DeferOp reset_exit([] {
+        k_starrocks_exit.store(false);
+        k_starrocks_force_reject.store(false);
+        k_starrocks_exit_start_ms.store(0);
+    });
+
+    ExecEnv exec_env;
+    StreamLoadOrchestrator stream_load_orchestrator(&exec_env, nullptr);
+    StreamLoadContext ctx(nullptr);
+
+    Status status = stream_load_orchestrator.execute_plan_fragment(&ctx, false);
+    ASSERT_TRUE(status.is_service_unavailable());
+    EXPECT_EQ(0, shutdown_work_inflight());
+}
+
+TEST(StreamLoadOrchestratorTest, execute_plan_fragment_skips_gate_when_already_granted) {
+    ASSERT_TRUE(set_process_exit());
+    force_reject_exec_plan_fragment();
+    DeferOp reset_exit([] {
+        k_starrocks_exit.store(false);
+        k_starrocks_force_reject.store(false);
+        k_starrocks_exit_start_ms.store(0);
+    });
+
+    ExecEnv exec_env;
+    StreamLoadOrchestrator stream_load_orchestrator(&exec_env, nullptr);
+    StreamLoadContext ctx(nullptr);
+
+    ASSERT_OK(stream_load_orchestrator.execute_plan_fragment(&ctx, true));
+    EXPECT_EQ(0, shutdown_work_inflight());
 }
 
 } // namespace starrocks::orchestration
