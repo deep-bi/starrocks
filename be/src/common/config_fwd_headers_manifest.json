@@ -815,6 +815,7 @@
         "retry_apply_timeout_second",
         "pk_index_map_shard_size",
         "tablet_max_versions",
+        "max_incremental_clone_version_ratio",
         "experimental_lake_ignore_pk_consistency_check",
         "enable_primary_key_recover",
         "lake_pk_preload_memory_limit_percent",

@@ -142,6 +142,12 @@ CONF_Int32(vector_chunk_size, "4096");
 // requests will fail.
 CONF_mInt16(tablet_max_versions, "1000");
 
+// Upper bound of the versions a Primary Key tablet serves through an incremental clone, as a ratio of
+// tablet_max_versions: max(1, floor(tablet_max_versions * ratio)). When the number of missing versions
+// reaches it, the clone falls back to a full clone. The default 1.0 keeps the previous behavior.
+// Valid range is (0, 1]. A value outside of this range is ignored and 1.0 is used.
+CONF_mDouble(max_incremental_clone_version_ratio, "1.0");
+
 CONF_mBool(experimental_lake_ignore_pk_consistency_check, "false");
 
 // Persist the in-transaction upsert/delete order (op_offset) for shared-data PK del files.
