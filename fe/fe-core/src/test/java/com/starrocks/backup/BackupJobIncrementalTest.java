@@ -756,6 +756,28 @@ public class BackupJobIncrementalTest {
         return logged.getJSONObject("incrementalBase").getJSONObject("manifests").length();
     }
 
+    // TC-113
+    @Test
+    public void incrementalJobReplayedInPendingStillDecidesAgainstTheBase() throws Exception {
+        BackupJob replayed = resumeFromEditLog(incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { })));
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+
+        replayed.run();
+
+        Assertions.assertTrue(replayed.getStatus().ok(), replayed.getStatus().toString());
+        Assertions.assertEquals(BackupJobState.SNAPSHOTING, replayed.getState());
+        Assertions.assertEquals(tablets(TBL2, P1), replayed.unfinishedTaskIds.keySet());
+        for (long tabletId : tablets(TBL2, P2)) {
+            Assertions.assertEquals(baseManifest(tabletId), replayed.getTabletManifests().get(tabletId));
+        }
+        List<UploadTask> uploads = uploadTasks(replayed);
+        for (long tabletId : tablets(TBL2, P1)) {
+            Assertions.assertEquals(List.of(dataFile(tabletId, MD5_A), headerFile(tabletId, MD5_B)),
+                    reuseList(uploads, tabletId));
+        }
+    }
+
     // TC-087
     @Test
     public void cancelInAnyStateWritesNoInfo() throws Exception {
