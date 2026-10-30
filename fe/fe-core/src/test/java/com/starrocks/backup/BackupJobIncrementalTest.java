@@ -126,6 +126,8 @@ public class BackupJobIncrementalTest {
     private final AtomicLong nextId = new AtomicLong(90000);
     // remote paths of the files the FE itself uploads: __meta and __info
     private final List<String> uploadedByFe = Lists.newArrayList();
+    // what the last upload of an __info file sent; the local file is gone once the job finishes
+    private String uploadedInfoContent;
     // the repository lists an __info file for every snapshot except these
     private final Set<String> deletedSnapshots = Sets.newHashSet();
     // the repository lists an __info file for these, but downloading it fails
@@ -248,8 +250,11 @@ public class BackupJobIncrementalTest {
 
         new MockUp<Repository>() {
             @Mock
-            Status upload(String localFilePath, String remoteFilePath) {
+            Status upload(String localFilePath, String remoteFilePath) throws IOException {
                 uploadedByFe.add(remoteFilePath);
+                if (remoteFilePath.contains(Repository.PREFIX_JOB_INFO)) {
+                    uploadedInfoContent = Files.readString(Path.of(localFilePath));
+                }
                 return Status.OK;
             }
 
@@ -944,6 +949,46 @@ public class BackupJobIncrementalTest {
 
         Assertions.assertTrue(job.getStatus().ok(), job.getStatus().toString());
         Assertions.assertEquals(BackupJobState.UPLOAD_INFO, job.getState());
+    }
+
+    // TC-124: an entry from an FE that doesn't keep the content in it.
+    @Test
+    public void incrementalBackupIsCancelledWhenItsLocalFilesAreGoneAndTheEntryCannotRegenerateThem() throws Exception {
+        BackupJob job = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        runUntil(job, BackupJobState.UPLOAD_INFO);
+        BackupJob resumed = resumeFromEditLog(job);
+        Files.delete(Path.of(resumed.getLocalMetaInfoFilePath()));
+        Files.delete(Path.of(resumed.getLocalJobInfoFilePath()));
+        Deencapsulation.setField(resumed, "backupMeta", null);
+        Deencapsulation.setField(resumed, "jobInfo", null);
+
+        resumed.run();
+
+        Assertions.assertEquals(BackupJobState.CANCELLED, resumed.getState());
+        Assertions.assertTrue(resumed.getStatus().getErrMsg().contains(LABEL), resumed.getStatus().toString());
+        Assertions.assertEquals(List.of(), uploadedByFe);
+    }
+
+    // TC-124b: the manifests and the base must survive the leader change, or the snapshot could not be restored.
+    @Test
+    public void incrementalBackupRegeneratesTheSameInfoOnANewLeader() throws Exception {
+        BackupJob uninterrupted = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        runUntil(uninterrupted, BackupJobState.UPLOAD_INFO);
+        String original = Files.readString(Path.of(uninterrupted.getLocalJobInfoFilePath()));
+        Assertions.assertTrue(original.contains("\"holder\""), original);
+        Assertions.assertTrue(original.contains("\"base_snapshot\""), original);
+
+        BackupJob resumed = resumeFromEditLog(uninterrupted);
+        Files.delete(Path.of(resumed.getLocalMetaInfoFilePath()));
+        Files.delete(Path.of(resumed.getLocalJobInfoFilePath()));
+        resumed.run();
+
+        Assertions.assertEquals(BackupJobState.FINISHED, resumed.getState(), resumed.getStatus().toString());
+        Assertions.assertEquals(original, uploadedInfoContent);
     }
 
     // TC-320: p2 is unchanged, so its tablets reuse every base file; one of them is gone from FULL.
