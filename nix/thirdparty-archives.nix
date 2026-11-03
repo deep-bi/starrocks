@@ -234,10 +234,10 @@ let
       md5 = "bc611d0340e269abaa8886d42ff9c558";
       sha256 = "1jlmjc5lbrr5dxf82rzjza7wiq6llq6p13xws7gd96n0qwyq4ajr";
     };
-    "libserdes-7.3.1.tar.gz" = {
-      url = "https://github.com/confluentinc/libserdes/archive/refs/tags/v7.3.1.tar.gz";
-      md5 = "61012487a8845f37540710ac4ac2f7ab";
-      sha256 = "1s0j3v3jdqh8zrinp5dm0zvlra9vjr0q81ibbb3gwsqdvqa1jcz6";
+    "libserdes-7.3.1-deepbi1.tar.gz" = {
+      url = "https://github.com/deep-bi/libserdes/archive/refs/tags/v7.3.1-deepbi1.tar.gz";
+      md5 = "b61d161fc6f4d609cc5bc7db60695f60";
+      sha256 = "0bdmwwnf1ri62h3lqv9ffswazpnc74fvlwbpp50n61f98f5rvpjs";
     };
     "libxml2-2.11.7.tar.gz" = {
       url = "https://github.com/GNOME/libxml2/archive/refs/tags/v2.11.7.tar.gz";
@@ -525,7 +525,7 @@ let
       "streamvbyte-0.5.1.tar.gz"
       "jansson-2.14.tar.gz"
       "avro-release-1.12.0.tar.gz"
-      "libserdes-7.3.1.tar.gz"
+      "libserdes-7.3.1-deepbi1.tar.gz"
       "lzo-2.10.tar.gz"
       "datasketches-cpp-4.0.0.tar.gz"
       "libfiu-1.1.tar.gz"
@@ -599,7 +599,7 @@ let
       "streamvbyte-0.5.1.tar.gz"
       "jansson-2.14.tar.gz"
       "avro-release-1.12.0.tar.gz"
-      "libserdes-7.3.1.tar.gz"
+      "libserdes-7.3.1-deepbi1.tar.gz"
       "lzo-2.10.tar.gz"
       "datasketches-cpp-4.0.0.tar.gz"
       "libfiu-1.1.tar.gz"
@@ -673,7 +673,7 @@ let
       "streamvbyte-0.5.1.tar.gz"
       "jansson-2.14.tar.gz"
       "avro-release-1.12.0.tar.gz"
-      "libserdes-7.3.1.tar.gz"
+      "libserdes-7.3.1-deepbi1.tar.gz"
       "lzo-2.10.tar.gz"
       "datasketches-cpp-4.0.0.tar.gz"
       "libfiu-1.1.tar.gz"
