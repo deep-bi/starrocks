@@ -14,8 +14,14 @@
 
 package com.starrocks.authentication;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.base.Ticker;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
+import com.google.common.collect.ImmutableSet;
 import com.starrocks.catalog.UserIdentity;
 import com.starrocks.common.Config;
 import com.starrocks.common.util.NetUtils;
@@ -24,6 +30,9 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Hashtable;
@@ -31,6 +40,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import javax.naming.Context;
 import javax.naming.InvalidNameException;
 import javax.naming.NamingEnumeration;
@@ -122,6 +134,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
         if (authResponse.length > 0 && authResponse[authResponse.length - 1] == 0) {
             clearPassword = Arrays.copyOf(authResponse, authResponse.length - 1);
         }
+        String password = new String(clearPassword, StandardCharsets.UTF_8);
 
         String user = userIdentity.getUser();
         boolean legacyPerUserDN = !Strings.isNullOrEmpty(ldapUserDN);
@@ -141,11 +154,25 @@ public class LDAPAuthProvider implements AuthenticationProvider {
         }
         String[] requestedAttributes = requested.toArray(new String[0]);
 
+        // a credential this FE has bound successfully within authentication_ldap_simple_auth_success_cache_ttl_second is
+        // accepted without contacting the directory; the cached DN is what the group providers resolve against, and
+        // the name's spelling and memberOf groups that login read are set again, so a hit sets what a bind would
+        String cacheKey = successfulBindCacheKey(user, readCanonicalName);
+        SuccessfulBindCache.CachedBind cached = SuccessfulBindCache.lookup(cacheKey, password);
+        if (cached != null) {
+            LOG.debug("LDAP bind for user {} answered from the successful bind cache", user);
+            authContext.setDistinguishedName(cached.distinguishedName);
+            if (readCanonicalName) {
+                authContext.setAuthenticatedUserName(cached.authenticatedUserName);
+            }
+            authContext.setMemberOfGroups(cached.memberOfGroups);
+            return;
+        }
+
         String distinguishedName;
         LdapUserEntry userEntry = null;
         boolean directBind = false;
         try {
-            String password = new String(clearPassword, StandardCharsets.UTF_8);
             if (legacyPerUserDN) {
                 // Priority 1: per-user DN (from CREATE USER ... AS \'dn\')
                 // NOTE: `CREATE USER ... IDENTIFIED WITH authentication_ldap_simple AS \'<dn>\'` is the
@@ -213,6 +240,14 @@ public class LDAPAuthProvider implements AuthenticationProvider {
             // make correctness depend on "nobody wrote it earlier", which is exactly the kind of
             // assumption that breaks when the field gets reused somewhere else later.
             authContext.setMemberOfGroups(Set.of());
+        }
+
+        // only a complete login is remembered: no memberOf group or no spelling can also mean the read failed, and
+        // a hit would then replay that for the whole TTL
+        String authenticatedUserName = readCanonicalName ? authContext.getAuthenticatedUserName() : null;
+        Set<String> memberOfGroups = authContext.getMemberOfGroups();
+        if ((!readCanonicalName || authenticatedUserName != null) && (!readMemberOf || !memberOfGroups.isEmpty())) {
+            SuccessfulBindCache.remember(cacheKey, password, distinguishedName, authenticatedUserName, memberOfGroups);
         }
     }
 
@@ -414,6 +449,176 @@ public class LDAPAuthProvider implements AuthenticationProvider {
 
     private boolean canProbeWithServiceAccount() {
         return !Strings.isNullOrEmpty(ldapBindRootDN) && !Strings.isNullOrEmpty(ldapBindRootPwd);
+    }
+
+    /**
+     * Everything that decides what a bind through this provider returns and what the login reads besides it (the
+     * group source, the memberOf attribute, whether the name's spelling is read), plus the canonical username the
+     * LDAP search uses. A changed LDAP setting, a user re-pointed at another DN or a security integration with other
+     * properties therefore never reuses an entry made under other settings, which is what invalidates the cache
+     * on ALTER USER and on configuration changes. The root and trust store passwords are left out: they do not change
+     * which credential the directory accepts.
+     */
+    private String successfulBindCacheKey(String user, boolean readCanonicalName) {
+        return Joiner.on('\u0000').useForNull("").join(ldapServerHost, ldapServerPort, useSSL, trustStorePath,
+                ldapBindRootDN, ldapBindBaseDN, ldapSearchFilter, ldapUserDN, ldapBindDNPattern, ldapGroupSource,
+                ldapMemberOfAttr, readCanonicalName, normalizeUsername(user));
+    }
+
+    /**
+     * Forget every remembered bind. The cache is process-wide, so tests must reset it between cases; an operator
+     * gets the same effect by setting either authentication_ldap_simple_auth_success_cache_* config to a different value.
+     */
+    public static void invalidateSuccessfulBindCache() {
+        SuccessfulBindCache.reset();
+    }
+
+    @VisibleForTesting
+    static void setSuccessfulBindCacheTicker(Ticker ticker) {
+        SuccessfulBindCache.ticker = ticker;
+        SuccessfulBindCache.reset();
+    }
+
+    /**
+     * Remembers credentials this FE has just bound successfully, so a client that logs in over and over does not
+     * open one or two directory connections per login. Stream Load is the case that matters: it authenticates at
+     * the FE HTTP endpoint and again on the BE-&gt;FE transaction RPCs, for every load. Off unless
+     * {@code authentication_ldap_simple_auth_success_cache_ttl_second} is positive.
+     *
+     * <ul>
+     *   <li>An entry expires a fixed time after the bind that created it; using it does not extend it. A client
+     *       logging in every few seconds still reaches the directory once per TTL, and that TTL is how long a
+     *       disabled account or a changed password can keep working on this FE.</li>
+     *   <li>The entry also keeps what the login read besides the bind: the memberOf groups and the directory's
+     *       spelling of the name, when this configuration reads them. A hit sets them as that login did, so a group
+     *       change in the directory also takes up to the TTL to apply. A login that read no memberOf group or no
+     *       spelling is not remembered: either can also mean the read failed.</li>
+     *   <li>One entry per user and LDAP configuration. A different password goes to the directory: if accepted it
+     *       replaces the entry, if rejected the entry stays, so someone guessing passwords cannot push a valid
+     *       user out of the cache.</li>
+     *   <li>The password is never stored: the entry holds a PBKDF2 hash with a random per-entry salt, in memory
+     *       only. Nothing is journaled, so every FE keeps its own cache.</li>
+     *   <li>Both configs are read at every lookup: a different TTL or capacity rebuilds the cache empty before it
+     *       is read, and a TTL of 0 stops using it. Going back to the same values before any LDAP login on this
+     *       FE keeps the old entries, which still expire at their original time.</li>
+     * </ul>
+     */
+    private static final class SuccessfulBindCache {
+        private static final String KDF_ALGORITHM = "PBKDF2WithHmacSHA256";
+        private static final int KDF_ITERATIONS = 10000;
+        private static final int KDF_KEY_BITS = 256;
+        private static final int SALT_BYTES = 16;
+        private static final SecureRandom RANDOM = new SecureRandom();
+
+        private static volatile Ticker ticker = Ticker.systemTicker();
+        private static volatile Cache<String, CachedBind> cache;
+        private static volatile int cachedTtl = -1;
+        private static volatile int cachedCapacity = -1;
+
+        private static final class CachedBind {
+            private final byte[] salt;
+            private final byte[] passwordHash;
+            private final String distinguishedName;
+            private final String authenticatedUserName;
+            private final Set<String> memberOfGroups;
+
+            private CachedBind(byte[] salt, byte[] passwordHash, String distinguishedName, String authenticatedUserName,
+                               Set<String> memberOfGroups) {
+                this.salt = salt;
+                this.passwordHash = passwordHash;
+                this.distinguishedName = distinguishedName;
+                this.authenticatedUserName = authenticatedUserName;
+                this.memberOfGroups = memberOfGroups;
+            }
+        }
+
+        private static Cache<String, CachedBind> cache() {
+            int ttl = Config.authentication_ldap_simple_auth_success_cache_ttl_second;
+            int capacity = Config.authentication_ldap_simple_auth_success_cache_capacity;
+            if (ttl <= 0 || capacity <= 0) {
+                // turned off: drop what was remembered, so a later switch back on starts empty
+                if (cache != null) {
+                    reset();
+                }
+                return null;
+            }
+            Cache<String, CachedBind> current = cache;
+            // both settings are mutable at runtime; rebuild when either changes, before any entry is read
+            if (current == null || cachedTtl != ttl || cachedCapacity != capacity) {
+                synchronized (SuccessfulBindCache.class) {
+                    if (cache == null || cachedTtl != ttl || cachedCapacity != capacity) {
+                        cache = CacheBuilder.newBuilder()
+                                .expireAfterWrite(ttl, TimeUnit.SECONDS)
+                                .maximumSize(capacity)
+                                .ticker(ticker)
+                                .build();
+                        cachedTtl = ttl;
+                        cachedCapacity = capacity;
+                    }
+                    current = cache;
+                }
+            }
+            return current;
+        }
+
+        static synchronized void reset() {
+            cache = null;
+            cachedTtl = -1;
+            cachedCapacity = -1;
+        }
+
+        /** The entry bound for this key and password, or null when the directory has to be asked. */
+        static CachedBind lookup(String key, String password) {
+            if (password.isEmpty()) {
+                return null;
+            }
+            Cache<String, CachedBind> current = cache();
+            if (current == null) {
+                return null;
+            }
+            CachedBind entry = current.getIfPresent(key);
+            if (entry == null) {
+                return null;
+            }
+            byte[] hash = hash(password, entry.salt);
+            return hash != null && MessageDigest.isEqual(hash, entry.passwordHash) ? entry : null;
+        }
+
+        static void remember(String key, String password, String distinguishedName, String authenticatedUserName,
+                             Set<String> memberOfGroups) {
+            // an empty password is an unauthenticated bind (RFC 4513 section 5.1.2), which many directories accept
+            // for any DN; checkPassword refuses it, and the cache must never be what lets it through
+            if (password.isEmpty()) {
+                return;
+            }
+            Cache<String, CachedBind> current = cache();
+            if (current == null) {
+                return;
+            }
+            byte[] salt = new byte[SALT_BYTES];
+            RANDOM.nextBytes(salt);
+            byte[] hash = hash(password, salt);
+            if (hash != null) {
+                // a copy: the login's set belongs to its context, and every hit hands this one out
+                current.put(key, new CachedBind(salt, hash, distinguishedName, authenticatedUserName,
+                        ImmutableSet.copyOf(memberOfGroups)));
+            }
+        }
+
+        private static byte[] hash(String password, byte[] salt) {
+            char[] chars = password.toCharArray();
+            PBEKeySpec spec = new PBEKeySpec(chars, salt, KDF_ITERATIONS, KDF_KEY_BITS);
+            try {
+                return SecretKeyFactory.getInstance(KDF_ALGORITHM).generateSecret(spec).getEncoded();
+            } catch (GeneralSecurityException e) {
+                // every JDK the FE runs on ships PBKDF2WithHmacSHA256; without it, skip caching rather than fail
+                LOG.warn("cannot hash a password for the LDAP successful bind cache, not caching it", e);
+                return null;
+            } finally {
+                spec.clearPassword();
+                Arrays.fill(chars, '\0');
+            }
+        }
     }
 
     private String getURL() {

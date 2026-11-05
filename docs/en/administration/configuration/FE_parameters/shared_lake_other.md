@@ -888,6 +888,24 @@ This topic introduces the following types of FE configurations:
 - Description: Whether the StarRocks-side matching of an LDAP/AD user name is relaxed to ignore case. When this item is set to `true`, a login whose name differs only in case from a user created with `AUTHENTICATION_LDAP_SIMPLE` still resolves to that user, so its per-user DN and the roles granted to it apply; and a login authenticated by an LDAP security integration takes its session identity from the name held by the directory rather than the one typed by the client. Because this both widens which stored user a login may resolve to and changes the value reported by `current_user()` and `SHOW PROCESSLIST`, it is disabled by default. Users authenticated by native password, JWT, or OAuth2 are never affected. If two users created with `AUTHENTICATION_LDAP_SIMPLE` have names that differ only in case, a login matching both of them is refused rather than resolved to either. Group names are matched without regard to case independently of this item.
 - Introduced in: v4.2.0
 
+### `authentication_ldap_simple_auth_success_cache_capacity`
+
+- Default: 1024
+- Type: Int
+- Unit: -
+- Is mutable: Yes
+- Description: How many users `authentication_ldap_simple_auth_success_cache_ttl_second` remembers at most on each FE. When the cache is full, the oldest entries are evicted first. A different value discards all entries at the next LDAP login on each FE.
+- Introduced in: 3.5.21-deepbi2, 4.0.16-deepbi1, 4.1.8-deepbi1
+
+### `authentication_ldap_simple_auth_success_cache_ttl_second`
+
+- Default: 0
+- Type: Int
+- Unit: Seconds
+- Is mutable: Yes
+- Description: How long each FE remembers a successful LDAP bind of an `authentication_ldap_simple` user. It covers users created with `IDENTIFIED WITH authentication_ldap_simple` and users of a security integration of that type. Until the entry expires, a login with the same user name and password is accepted without contacting the LDAP server. Stream Load authenticates at the FE HTTP endpoint and again when the BE begins and commits the transaction, so without this cache every load means three LDAP logins. An entry expires this many seconds after the bind that created it, however often it is used. After a password change or an account lock on the LDAP server, the old credential keeps working on that FE for up to that long. A cached login also gets what the first login read from the LDAP server: the `memberOf` groups when `authentication_ldap_simple_group_source` is `memberof` or `both`, and the user name as the directory spells it when `authentication_ldap_case_insensitive` is `true`. A change of either on the LDAP server also takes up to that long to apply. A login that read no `memberOf` group, or no user name, is not cached. Keep the value within what your security policy allows. Any other password, including a wrong one, goes through the normal LDAP check. An empty password is still refused, and a failed bind is never cached. Each entry holds the user name, the DN, a salted PBKDF2 hash of the password and what the login read from the LDAP server, in memory only. Entries made under other LDAP settings, another user DN or another value of `authentication_ldap_case_insensitive` are never reused. A new value takes effect at the next LDAP login on each FE, and a different value discards all entries before they are used again. Set to `0` to stop using the cache at once. If you set it back to the same value before any LDAP login on that FE, the old entries are kept and expire at their original time.
+- Introduced in: 3.5.21-deepbi2, 4.0.16-deepbi1, 4.1.8-deepbi1
+
 ### `authentication_ldap_simple_bind_base_dn`
 
 - Default: Empty string
