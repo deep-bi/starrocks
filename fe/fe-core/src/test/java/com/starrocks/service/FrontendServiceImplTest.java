@@ -3073,4 +3073,53 @@ public class FrontendServiceImplTest {
         Assertions.assertSame(authenticatedContext.get(), authorizedContext.get());
         Assertions.assertEquals(groupDerivedRoles, authorizedContext.get().getCurrentRoleIds());
     }
+
+    @Test
+    public void testExternalTableCheckAuthorizesOnTheAuthenticatedContext() throws Exception {
+        // beginRemoteTxn of a StarRocks external table: INSERT is checked on the context authentication filled in, so
+        // a security integration user whose INSERT comes from a group is accepted.
+        UserIdentity ephemeralUser = UserIdentity.createEphemeralUserIdent("ldap_user", "10.1.2.3");
+        Set<Long> groupDerivedRoles = Set.of(1234L);
+        AtomicReference<ConnectContext> authenticatedContext = new AtomicReference<>();
+        List<ConnectContext> authorizedContexts = new ArrayList<>();
+        boolean savedCheck = Config.enable_starrocks_external_table_auth_check;
+        Config.enable_starrocks_external_table_auth_check = true;
+
+        try (MockedStatic<AuthenticationHandler> mockedAuth = mockStatic(AuthenticationHandler.class);
+                MockedStatic<Authorizer> mockedAuthz = mockStatic(Authorizer.class)) {
+            mockedAuth.when(() -> AuthenticationHandler.authenticateWithClearPassword(
+                            any(ConnectContext.class), eq("ldap_user"), eq("10.1.2.3"), eq("ldap_password")))
+                    .thenAnswer(invocation -> {
+                        ConnectContext authContext = invocation.getArgument(0);
+                        authContext.setCurrentUserIdentity(ephemeralUser);
+                        authContext.setCurrentRoleIds(groupDerivedRoles);
+                        authenticatedContext.set(authContext);
+                        return ephemeralUser;
+                    });
+            mockedAuthz.when(() -> Authorizer.checkTableAction(any(ConnectContext.class), any(String.class),
+                            any(String.class), eq(PrivilegeType.INSERT)))
+                    .thenAnswer(invocation -> {
+                        authorizedContexts.add(invocation.getArgument(0));
+                        return null;
+                    });
+
+            TAuthenticateParams params = new TAuthenticateParams();
+            params.setUser("ldap_user@10.1.2.3");
+            params.setPasswd("ldap_password");
+            params.setHost("10.1.2.3");
+            params.setDb_name("test");
+            params.setTable_names(List.of("site_access_hour", "site_access_auto"));
+            TStatus status = FrontendServiceImpl.checkPasswordAndLoadPrivilege(params);
+            Assertions.assertEquals(TStatusCode.OK, status.getStatus_code(), String.valueOf(status));
+        } finally {
+            Config.enable_starrocks_external_table_auth_check = savedCheck;
+        }
+
+        Assertions.assertNotNull(authenticatedContext.get());
+        Assertions.assertEquals(2, authorizedContexts.size(), "INSERT is checked on every table");
+        for (ConnectContext authorized : authorizedContexts) {
+            Assertions.assertSame(authenticatedContext.get(), authorized);
+            Assertions.assertEquals(groupDerivedRoles, authorized.getCurrentRoleIds());
+        }
+    }
 }

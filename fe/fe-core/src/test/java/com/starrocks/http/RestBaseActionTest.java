@@ -96,6 +96,7 @@ public class RestBaseActionTest {
         UserIdentity observedUser;
         Set<Long> observedRoleIds;
         Set<String> observedGroups;
+        String observedAuthToken;
         String observedQualifiedUser;
         String observedRemoteIp;
 
@@ -111,6 +112,7 @@ public class RestBaseActionTest {
             observedUser = ctx.getCurrentUserIdentity();
             observedRoleIds = ctx.getCurrentRoleIds();
             observedGroups = ctx.getGroups();
+            observedAuthToken = ctx.getAuthToken();
             observedQualifiedUser = ctx.getQualifiedUser();
             observedRemoteIp = ctx.getRemoteIP();
         }
@@ -380,6 +382,7 @@ public class RestBaseActionTest {
                         authCtx.setCurrentUserIdentity(authenticatedUser);
                         authCtx.setCurrentRoleIds(roleIds);
                         authCtx.setGroups(groups);
+                        authCtx.setAuthToken("verified_jwt");
                         return authenticatedUser;
                     });
 
@@ -390,6 +393,7 @@ public class RestBaseActionTest {
         Assertions.assertEquals(authenticatedUser, action.observedUser);
         Assertions.assertEquals(roleIds, action.observedRoleIds);
         Assertions.assertEquals(groups, action.observedGroups);
+        Assertions.assertEquals("verified_jwt", action.observedAuthToken);
         Assertions.assertEquals("ldap_user", action.observedQualifiedUser);
         Assertions.assertEquals("10.4.5.6", action.observedRemoteIp);
     }
