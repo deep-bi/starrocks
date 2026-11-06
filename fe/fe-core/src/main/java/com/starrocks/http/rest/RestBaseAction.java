@@ -196,12 +196,15 @@ public class RestBaseAction extends BaseAction {
             UserIdentity currentUser;
             Set<Long> currentRoleIds;
             Set<String> currentGroups;
+            String currentAuthToken;
             try {
                 AuthenticationHandler.authenticateWithClearPassword(authCtx, authInfo.fullUserName,
                         authInfo.remoteIp, authInfo.password);
                 currentUser = authCtx.getCurrentUserIdentity();
                 currentRoleIds = authCtx.getCurrentRoleIds();
                 currentGroups = authCtx.getGroups();
+                // a JWT login's verified token, which Iceberg REST catalogs with JWT security forward
+                currentAuthToken = authCtx.getAuthToken();
             } catch (AuthenticationException e) {
                 throw new AccessDeniedException("Access denied for " + authInfo.fullUserName + "@" + authInfo.remoteIp);
             }
@@ -211,10 +214,12 @@ public class RestBaseAction extends BaseAction {
             Set<Long> prevRoleIds = ctx.getCurrentRoleIds();
             String prevUserName = ctx.getQualifiedUser();
             Set<String> prevGroups = ctx.getGroups();
+            String prevAuthToken = ctx.getAuthToken();
 
             ctx.setCurrentUserIdentity(currentUser);
             ctx.setCurrentRoleIds(currentRoleIds);
             ctx.setGroups(currentGroups);
+            ctx.setAuthToken(currentAuthToken);
             ctx.setQualifiedUser(authInfo.fullUserName);
 
             if (ctx.isRegistered() && prevUserName != null && !prevUserName.equals(authInfo.fullUserName)) {
@@ -225,6 +230,7 @@ public class RestBaseAction extends BaseAction {
                     ctx.setCurrentUserIdentity(prevUserIdentity);
                     ctx.setCurrentRoleIds(prevRoleIds);
                     ctx.setGroups(prevGroups);
+                    ctx.setAuthToken(prevAuthToken);
                     ctx.setQualifiedUser(prevUserName);
                     throw new StarRocksHttpException(SERVICE_UNAVAILABLE, userChangeRes.second);
                 }
