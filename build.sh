@@ -128,9 +128,6 @@ else
     PARALLEL=$[$host_parallelism/4+1]
 fi
 
-echo "Building libserdes ..."
-./thirdparty/build-libserdes.sh
-
 # Check args
 usage() {
   echo "
