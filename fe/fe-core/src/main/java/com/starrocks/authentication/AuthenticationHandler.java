@@ -27,6 +27,7 @@ import com.starrocks.metric.MetricRepo;
 import com.starrocks.mysql.privilege.AuthPlugin;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.server.GlobalStateMgr;
+import com.starrocks.service.ExecuteEnv;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -572,6 +573,11 @@ public class AuthenticationHandler {
                 } catch (AuthenticationException e) {
                     recordAuthFailure(cred, e);
                     throw e;
+                }
+                // The connection limits per role were checked at login, when the session had no roles yet.
+                Pair<Boolean, String> roleResult = ExecuteEnv.getInstance().getScheduler().registerDeferredRoles(context);
+                if (!roleResult.first) {
+                    throw new AuthenticationException(ErrorCode.ERR_COMMON_ERROR, roleResult.second);
                 }
             });
         } else {

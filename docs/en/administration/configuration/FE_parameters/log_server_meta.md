@@ -1258,6 +1258,17 @@ This topic introduces the following types of FE configurations:
 - Description: The maximum number of connections that can be established by all users to the FE node. From v3.1.12 and v3.2.7 onwards, the default value has been changed from `1024` to `4096`.
 - Introduced in: -
 
+### `qe_role_connection_limits`
+
+- Default: Empty string
+- Type: String
+- Unit: -
+- Is mutable: No
+- Description: The maximum number of concurrent connections per role to the FE node, as comma-separated entries in the form `<role-pattern>:<max-connections>`, for example `analyst:20,AD_*:50`. A role pattern is a role name, or a name with `*` as a wildcard. When several patterns match a role, the most specific one applies. Roles that match no pattern have no role limit.<br/>
+  A connection counts against every limited role that is active in its session when it is established, including the roles granted to the user's external groups. If any of those roles has reached its limit, the connection is rejected, and a MySQL client gets error 1203 (`ER_TOO_MANY_USER_CONNECTIONS`). `SET ROLE` later in the session doesn't change what the connection counts against. A connection that switches to another user counts against the roles of that user instead. An OAuth2 user whose groups come from the token (`group_source` is `claim` or `both`) and whose MySQL client has no OAuth2 plugin counts from the first statement after the login in the browser. Above the limit, the statements of that connection are refused with error 5064.<br/>
+  MySQL connections, HTTP SQL API sessions and Arrow Flight SQL sessions count. Other HTTP requests and Stream Load don't.
+- Introduced in: 3.5.5-deepbi2, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
 ### `query_port`
 
 - Default: 9030

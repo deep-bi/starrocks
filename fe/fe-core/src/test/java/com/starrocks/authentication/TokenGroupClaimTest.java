@@ -26,8 +26,11 @@ import com.starrocks.mysql.MysqlProto;
 import com.starrocks.mysql.privilege.AuthPlugin;
 import com.starrocks.persist.NoOpEditLog;
 import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.ConnectScheduler;
 import com.starrocks.qe.ExecuteAsExecutor;
+import com.starrocks.qe.RoleConnectionManager;
 import com.starrocks.server.GlobalStateMgr;
+import com.starrocks.service.ExecuteEnv;
 import com.starrocks.sql.analyzer.AnalyzeTestUtil;
 import com.starrocks.sql.analyzer.Analyzer;
 import com.starrocks.sql.analyzer.SemanticException;
@@ -528,6 +531,65 @@ public class TokenGroupClaimTest {
         } finally {
             MetricRepo.hasInit = savedInit;
         }
+    }
+
+    /**
+     * The connection limits per role count such a connection once the token has brought its roles. Over the limit
+     * the connection stays refused, like one the gate refuses, and holds no slot.
+     */
+    @Test
+    public void testMysqlAuthorizationCodeFlowCountsAgainstTheRoleConnectionLimits() throws Exception {
+        register(oauth2Properties("claim", "groups"));
+        grantRoleToExternalGroup("limited_claim_role", CLAIM_GROUP);
+        ConnectScheduler scheduler = schedulerWithRoleLimits("limited_claim_role:1");
+        RoleConnectionManager roles = scheduler.getRoleConnectionManager();
+        new MockUp<ExecuteEnv>() {
+            @Mock
+            public ConnectScheduler getScheduler() {
+                return scheduler;
+            }
+        };
+        String token = tokenWith(Map.of("groups", List.of(CLAIM_GROUP)));
+
+        ConnectContext admitted = registeredMysqlOAuth2Handshake(scheduler, 1);
+        Assertions.assertEquals(0, roles.getCurrentConnection("limited_claim_role"));
+        oauth2Callback(admitted, token);
+        beforeStatement(admitted);
+        beforeStatement(admitted);
+        Assertions.assertEquals(1, roles.getCurrentConnection("limited_claim_role"));
+
+        ConnectContext refused = registeredMysqlOAuth2Handshake(scheduler, 2);
+        oauth2Callback(refused, token);
+        for (int i = 0; i < 2; i++) {
+            AuthenticationException e =
+                    Assertions.assertThrows(AuthenticationException.class, () -> beforeStatement(refused));
+            Assertions.assertEquals(ErrorCode.ERR_COMMON_ERROR, e.getErrorCode());
+            Assertions.assertTrue(e.getMessage().contains("Role-based connection limit reached"), e.getMessage());
+        }
+        scheduler.unregisterConnection(refused);
+        Assertions.assertEquals(1, roles.getCurrentConnection("limited_claim_role"));
+
+        scheduler.unregisterConnection(admitted);
+        Assertions.assertEquals(0, roles.getCurrentConnection("limited_claim_role"));
+    }
+
+    private static ConnectScheduler schedulerWithRoleLimits(String limits) {
+        String savedLimits = Config.qe_role_connection_limits;
+        Config.qe_role_connection_limits = limits;
+        try {
+            return new ConnectScheduler(10);
+        } finally {
+            Config.qe_role_connection_limits = savedLimits;
+        }
+    }
+
+    private ConnectContext registeredMysqlOAuth2Handshake(ConnectScheduler scheduler, int connectionId)
+            throws AuthenticationException {
+        ConnectContext context = mysqlOAuth2Handshake();
+        context.setGlobalStateMgr(GlobalStateMgr.getCurrentState());
+        context.setConnectionId(connectionId);
+        Assertions.assertTrue(scheduler.registerConnection(context).first);
+        return context;
     }
 
     private static long mysqlSuccesses() {
