@@ -125,6 +125,7 @@ public class UserIdentityUtils {
                 for (String group : groups) {
                     actualRoleIds.addAll(authorizationMgr.getRoleIdListByGroup(group));
                 }
+                actualRoleIds.addAll(authorizationMgr.getRoleIdsMappedByGroupName(groups));
                 requestedRoleIds.retainAll(actualRoleIds);
             } catch (PrivilegeException e) {
                 LOG.warn("Failed to validate role IDs for user {}: {}", userIdentity, e.getMessage());
