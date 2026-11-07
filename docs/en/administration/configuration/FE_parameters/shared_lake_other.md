@@ -986,6 +986,15 @@ This topic introduces the following types of FE configurations:
 - Description: The name of the attribute that carries the login name on a user entry, used to build the search filter of search-and-bind mode. `uid` suits OpenLDAP; on Active Directory set it to `sAMAccountName`, because an AD entry's RDN is the display name and its `uid` is empty unless an administrator populated it. That choice also rules out `authentication_ldap_simple_bind_dn_pattern` - see the property of the same name in [Security Integration](../../user_privs/authentication/security_integration.md).
 - Introduced in: -
 
+### `authorization_map_groups_to_roles_by_name`
+
+- Default: false
+- Type: Boolean
+- Unit: -
+- Is mutable: No
+- Description: Whether a user also holds every role whose name equals one of the user's groups. This is how the 3.5.x-deepbi releases mapped groups to roles. The roles add to the ones granted with `GRANT <role> TO EXTERNAL GROUP` and behave the same way. They apply in every session, `SET ROLE` can't name them, and `SHOW GRANTS FOR EXTERNAL GROUP` doesn't list them. Group names must match role names exactly. Built-in roles (`root`, `db_admin`, `cluster_admin`, `user_admin`, `security_admin`, `public`) are never matched by name. Set the same value in `fe.conf` on every FE, because each FE resolves the roles itself, including the leader for statements that a follower forwards.
+- Introduced in: 4.1.8-deepbi1
+
 ### `backup_job_default_timeout_ms`
 
 - Default: 86400 * 1000
