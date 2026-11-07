@@ -48,6 +48,10 @@ public class SetRoleExecutor {
                     }
                 }
             }
+            if (manager.getRoleIdsMappedByGroupName(context.getGroups()).contains(id)) {
+                throw new StarRocksException("Role " + roleName + " is held by " + userIdentity + " through the " +
+                        "group of the same name. Such a role is always active and cannot be chosen by SET ROLE");
+            }
             throw new StarRocksException("Role " + roleName + " is not granted to " + userIdentity.toString());
         }
         return id;

@@ -22,6 +22,7 @@ import com.starrocks.authorization.MockedLocalMetaStore;
 import com.starrocks.authorization.PrivilegeBuiltinConstants;
 import com.starrocks.authorization.RBACMockedMetadataMgr;
 import com.starrocks.catalog.UserIdentity;
+import com.starrocks.common.Config;
 import com.starrocks.http.rest.RestBaseAction;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.DDLStmtExecutor;
@@ -80,6 +81,7 @@ public class BaseActionAdminRoleTest {
 
     @AfterEach
     public void tearDown() throws Exception {
+        Config.authorization_map_groups_to_roles_by_name = false;
         UtFrameUtils.tearDownForPersisTest();
     }
 
@@ -206,6 +208,32 @@ public class BaseActionAdminRoleTest {
 
         ctx.setGroups(Set.of("other_group"));
         ctx.setCurrentRoleIds(groupAdminUser, ctx.getGroups());
+        Assertions.assertThrows(AccessDeniedException.class, () -> action.assertOwnsAdminRole(ctx));
+
+        setCurrentUserAndRoles(ctx, UserIdentity.ROOT);
+    }
+
+    @Test
+    public void testRoleHeldByGroupNameCounts() throws Exception {
+        // authorization_map_groups_to_roles_by_name: the group ops_admins holds the role ops_admins
+        TestableRestBaseAction action = new TestableRestBaseAction();
+        UserIdentity opsUser = createUser("ops_user");
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser("create role ops_admins;", ctx), ctx);
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser(
+                "grant db_admin, user_admin to role ops_admins;", ctx), ctx);
+
+        ctx.setCurrentUserIdentity(opsUser);
+        ctx.setGroups(Set.of("ops_admins"));
+        ctx.setCurrentRoleIds(opsUser, ctx.getGroups());
+        Assertions.assertThrows(AccessDeniedException.class, () -> action.assertOwnsAdminRole(ctx));
+
+        Config.authorization_map_groups_to_roles_by_name = true;
+        ctx.setCurrentRoleIds(opsUser, ctx.getGroups());
+        Assertions.assertDoesNotThrow(() -> action.assertOwnsAdminRole(ctx));
+
+        // built-in roles are never matched by name
+        ctx.setGroups(Set.of("root", "db_admin", "user_admin"));
+        ctx.setCurrentRoleIds(opsUser, ctx.getGroups());
         Assertions.assertThrows(AccessDeniedException.class, () -> action.assertOwnsAdminRole(ctx));
 
         setCurrentUserAndRoles(ctx, UserIdentity.ROOT);
