@@ -183,6 +183,10 @@ protected:
             // close the file
             ASSERT_TRUE(wfile->close().ok());
         }
+        size_t num_rows = 0;
+        std::for_each(jsons.begin(), jsons.end(), [&](MutableColumnPtr& json) { num_rows += json->size(); });
+        // a real segment takes its row count from the footer, and the flat JSON readers check reads against it
+        segment->set_num_rows(num_rows);
 
         auto res = ColumnReader::create(_meta.get(), segment.get(), nullptr);
         ASSERT_TRUE(res.ok());
@@ -202,8 +206,7 @@ protected:
             auto st = iter->seek_to_first();
             ASSERT_TRUE(st.ok()) << st.to_string();
 
-            size_t rows_read = 0;
-            std::for_each(jsons.begin(), jsons.end(), [&](MutableColumnPtr& json) { rows_read += json->size(); });
+            size_t rows_read = num_rows;
             st = iter->next_batch(&rows_read, read_col.get());
             ASSERT_TRUE(st.ok());
         }
@@ -2760,6 +2763,45 @@ TEST_F(FlatJsonColumnCompactTest, testCompactionWritesWholeJsonPastBufferWithout
     EXPECT_EQ("NULL", col->debug_item(2));
     EXPECT_EQ(R"({"c": [1]})", col->debug_item(3));
     EXPECT_EQ(R"({"a": 4, "b": "y"})", col->debug_item(4));
+}
+
+// A segment written as whole JSON merges its flat chunks as they arrive. A sub-column shorter than the others must fail
+// the compaction with Corruption instead of being merged past its end.
+TEST_F(FlatJsonColumnCompactTest, testCompactionWritingWholeJsonRejectsShortSubColumn) {
+    const int64_t saved_mem_limit = config::compaction_memory_limit_per_worker;
+    DeferOp restore([&]() { config::compaction_memory_limit_per_worker = saved_mem_limit; });
+    // Threshold limit/8 = 1 byte: the first chunk is not flat, so whole JSON is written from it on.
+    config::compaction_memory_limit_per_worker = 8;
+
+    auto fs = std::make_shared<MemoryFileSystem>();
+    ASSERT_TRUE(fs->create_dir(TEST_DIR).ok());
+    TabletColumn json_tablet_column = create_with_default_value<TYPE_JSON>("");
+    ASSIGN_OR_ABORT(auto wfile, fs->new_writable_file(TEST_DIR + "/plain_fallback_short_sub_column.data"));
+
+    ColumnWriterOptions writer_opts;
+    writer_opts.meta = _meta.get();
+    writer_opts.meta->set_column_id(0);
+    writer_opts.meta->set_unique_id(0);
+    writer_opts.meta->set_type(TYPE_JSON);
+    writer_opts.meta->set_length(0);
+    writer_opts.meta->set_encoding(DEFAULT_ENCODING);
+    writer_opts.meta->set_compression(starrocks::LZ4_FRAME);
+    writer_opts.meta->set_is_nullable(false);
+    writer_opts.need_zone_map = false;
+    writer_opts.need_flat = true;
+    writer_opts.is_compaction = true;
+    ASSIGN_OR_ABORT(auto writer, ColumnWriter::create(writer_opts, &json_tablet_column, wfile.get()));
+    ASSERT_OK(writer->init());
+
+    const int64_t fallback_before = StarRocksMetrics::instance()->flat_json_compaction_plain_fallback_total.value();
+    ASSERT_OK(writer->append(*normal_json(R"({"a": 0, "b": 20})", false)));
+    ASSERT_EQ(fallback_before + 1, StarRocksMetrics::instance()->flat_json_compaction_plain_fallback_total.value());
+
+    auto chunk = more_flat_json({R"({"a": 1, "b": 21})", R"({"a": 2, "b": 22})"}, false);
+    ASSERT_OK(writer->append(*chunk));
+    get_json_column(chunk)->get_flat_field(1)->as_mutable_raw_ptr()->resize(1);
+    auto st = writer->append(*chunk);
+    ASSERT_TRUE(st.is_corruption()) << st;
 }
 
 // Compaction reads flat inputs through a layout derived from their sub-columns' metadata, casting each source
