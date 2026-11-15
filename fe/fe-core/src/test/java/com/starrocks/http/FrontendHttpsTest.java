@@ -15,13 +15,22 @@
 package com.starrocks.http;
 
 import com.starrocks.common.Config;
+import com.starrocks.common.Pair;
 import com.starrocks.common.util.Util;
 import com.starrocks.http.rest.HttpSSLContextLoader;
+import com.starrocks.server.GlobalStateMgr;
+import com.starrocks.server.NodeMgr;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpVersion;
+import mockit.Mock;
+import mockit.MockUp;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -33,6 +42,8 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocketFactory;
+
+import static com.starrocks.load.streamload.StreamLoadHttpHeader.HTTP_ENABLE_BATCH_WRITE;
 
 /**
  * Sends real HTTPS requests to an FE HTTPS listener, with the client code that FEs use to call each other.
@@ -181,5 +192,38 @@ public class FrontendHttpsTest extends StarRocksHttpTestCase {
         String url = "https://127.0.0.1:" + httpsPort + HEALTH_PATH;
         HttpRequestException e = Assertions.assertThrows(HttpRequestException.class, () -> HttpUtils.get(url, null));
         Assertions.assertTrue(e.getCause() instanceof SSLException, String.valueOf(e.getCause()));
+    }
+
+    @Test
+    public void testLeaderRedirectKeepsHttpsOverTls() throws Exception {
+        new MockUp<GlobalStateMgr>() {
+            @Mock
+            public boolean isLeader() {
+                return false;
+            }
+        };
+        new MockUp<NodeMgr>() {
+            @Mock
+            public Pair<String, Integer> getLeaderIpAndHttpPort() {
+                return new Pair<>("192.0.0.9", 8030);
+            }
+        };
+
+        OkHttpClient client = new OkHttpClient.Builder()
+                .sslSocketFactory(tls.newTrustingContext().getSocketFactory(), tls.getTrustManager())
+                .followRedirects(false)
+                .build();
+        String path = String.format("/api/%s/%s/_stream_load", DB_NAME, TABLE_NAME);
+        Request request = new Request.Builder()
+                .addHeader(AUTH_KEY, rootAuth)
+                .addHeader("Expect", "100-continue")
+                .addHeader(HTTP_ENABLE_BATCH_WRITE, "true")
+                .put(RequestBody.create(new byte[0]))
+                .url("https://localhost:" + httpsPort + path)
+                .build();
+        try (Response response = client.newCall(request).execute()) {
+            Assertions.assertEquals(307, response.code(), response.message());
+            Assertions.assertEquals("https://192.0.0.9:" + httpsPort + path, response.header("Location"));
+        }
     }
 }
