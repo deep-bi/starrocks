@@ -40,7 +40,7 @@ import com.starrocks.common.Config;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.Pair;
 import com.starrocks.common.util.LeaderDaemon;
-import com.starrocks.common.util.NetUtils;
+import com.starrocks.http.FrontendHttpEndpoint;
 import com.starrocks.http.meta.MetaService;
 import com.starrocks.journal.CheckpointException;
 import com.starrocks.journal.CheckpointWorker;
@@ -361,7 +361,7 @@ public class CheckpointController extends LeaderDaemon {
             throw new IOException(errMessage);
         }
         File dir = new File(imageDir);
-        String url = "http://" + NetUtils.getHostPortInAccessibleFormat(frontend.getHost(), Config.http_port) +
+        String url = FrontendHttpEndpoint.getUrlPrefix(frontend.getHost()) +
                 "/image?version=" + journalId
                 + "&subdir=" + subDir
                 + "&image_format_version=" + imageFormatVersion;
@@ -519,9 +519,9 @@ public class CheckpointController extends LeaderDaemon {
 
             boolean pushSuccess = true;
             ImageFormatVersion formatVersion = belongToGlobalStateMgr ? ImageFormatVersion.v2 : ImageFormatVersion.v1;
-            String url = "http://" + NetUtils.getHostPortInAccessibleFormat(frontend.getHost(), Config.http_port)
+            String url = FrontendHttpEndpoint.getUrlPrefix(frontend.getHost())
                     + "/put?version=" + imageVersion
-                    + "&port=" + Config.http_port
+                    + "&port=" + FrontendHttpEndpoint.getPort()
                     + "&subdir=" + subDir
                     + "&for_global_state=" + belongToGlobalStateMgr
                     + "&image_format_version=" + formatVersion.toString();
@@ -561,7 +561,7 @@ public class CheckpointController extends LeaderDaemon {
         long minReplayedJournalId = Long.MAX_VALUE;
         for (Frontend fe : GlobalStateMgr.getServingState().getNodeMgr().getOtherFrontends()) {
             String host = fe.getHost();
-            int port = Config.http_port;
+            int port = FrontendHttpEndpoint.getPort();
             URL idURL;
             HttpURLConnection conn = null;
             try {
@@ -571,7 +571,7 @@ public class CheckpointController extends LeaderDaemon {
                  * any non-master node's current replayed journal id. otherwise,
                  * this lagging node can never get the deleted journal.
                  */
-                idURL = new URL("http://" + NetUtils.getHostPortInAccessibleFormat(host, port) + "/journal_id?prefix=" + journal.getPrefix());
+                idURL = new URL(FrontendHttpEndpoint.getUrlPrefix(host) + "/journal_id?prefix=" + journal.getPrefix());
                 conn = (HttpURLConnection) idURL.openConnection();
                 inFlightConnection = conn;
                 if (isStopRequested()) {
