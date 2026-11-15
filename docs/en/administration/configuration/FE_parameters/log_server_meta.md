@@ -860,6 +860,15 @@ This topic introduces the following types of FE configurations:
 - Description: Maximum size in bytes of the request header block the Arrow Flight SQL server accepts, counting all headers of one gRPC request together. The first request of an Arrow Flight SQL session carries the client's credential in a header, and a JWT that lists the user's groups grows with them: 200 group IDs, the most Microsoft Entra ID puts into a token, come to about 10 KB. The gRPC default of 8 KB would refuse such a request before authentication starts, so the default matches `http_max_header_size`. Raise it when clients send larger tokens. Changes require FE restart.
 - Introduced in: v4.2
 
+### `be_https_enabled`
+
+- Default: false
+- Type: Boolean
+- Unit: -
+- Is mutable: No
+- Description: Whether BEs and CNs serve `be_http_port` over HTTPS. Set this item to `true` when the BE item `be_http_ssl_enable` is `true`. The FE then redirects Stream Load, batch write, and Stream Load transaction requests to `https://<backend_host>:<be_http_port>`. Otherwise it redirects them to `http`. A BE or CN serves this port either as plain HTTP or as HTTPS, so the setting applies to all BEs and CNs. It must be the same on all FEs. It does not change the redirect from a follower FE to the leader FE.
+- Introduced in: 3.5.5-deepbi2, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
+
 ### `brpc_idle_wait_max_time`
 
 - Default: 10000
