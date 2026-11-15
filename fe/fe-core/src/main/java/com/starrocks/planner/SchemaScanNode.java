@@ -40,6 +40,7 @@ import com.starrocks.authentication.UserIdentityUtils;
 import com.starrocks.catalog.system.SystemTable;
 import com.starrocks.common.Config;
 import com.starrocks.common.StarRocksException;
+import com.starrocks.http.FrontendHttpEndpoint;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.RunMode;
@@ -333,7 +334,7 @@ public class SchemaScanNode extends ScanNode {
             TFrontend feInfo = new TFrontend();
             feInfo.setId(fe.getNodeName());
             feInfo.setIp(fe.getHost());
-            feInfo.setHttp_port(Config.http_port);
+            feInfo.setHttp_port(FrontendHttpEndpoint.getAnnouncedPort());
             // Thrift (FrontendService) port, used by the BE fe_metrics scanner to fetch
             // metrics over RPC instead of scraping the HTTP /metrics endpoint. Prefer the
             // per-FE port reported via heartbeat (Frontend.getRpcPort()); fall back to the
