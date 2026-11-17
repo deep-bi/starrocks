@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableSet;
 import com.starrocks.catalog.UserIdentity;
 import com.starrocks.common.Config;
 import com.starrocks.common.util.NetUtils;
+import com.starrocks.connector.share.security.FipsTlsCryptoProvider;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -64,6 +65,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
     private final boolean useSSL;
     private final String trustStorePath;
     private final String trustStorePwd;
+    private final String trustStoreType;
     private final String ldapBindRootDN;
     private final String ldapBindRootPwd;
     private final String ldapBindBaseDN;
@@ -106,6 +108,17 @@ public class LDAPAuthProvider implements AuthenticationProvider {
                             String ldapBindDNPattern,
                             LdapGroupSource ldapGroupSource,
                             String ldapMemberOfAttr) {
+        this(ldapServerHost, ldapServerPort, useSSL, trustStorePath, trustStorePwd, ldapBindRootDN, ldapBindRootPwd,
+                ldapBindBaseDN, ldapSearchFilter, ldapUserDN, ldapBindDNPattern, ldapGroupSource, ldapMemberOfAttr,
+                Config.authentication_ldap_simple_ssl_conn_trust_store_type);
+    }
+
+    public LDAPAuthProvider(String ldapServerHost, int ldapServerPort, boolean useSSL,
+                            String trustStorePath, String trustStorePwd, String ldapBindRootDN,
+                            String ldapBindRootPwd, String ldapBindBaseDN, String ldapSearchFilter,
+                            String ldapUserDN, String ldapBindDNPattern, LdapGroupSource ldapGroupSource,
+                            String ldapMemberOfAttr, String trustStoreType) {
+        this.trustStoreType = trustStoreType;
         // The legacy `AS '<dn>'` form does not support memberOf: its groups keep coming from the group
         // providers whatever the configured group source says. Settled once here so that every reader of
         // the group source - memberOf reading and the group-provider gate alike - agrees.
@@ -160,6 +173,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
         String cacheKey = successfulBindCacheKey(user, readCanonicalName);
         SuccessfulBindCache.CachedBind cached = SuccessfulBindCache.lookup(cacheKey, password);
         if (cached != null) {
+            FipsTlsCryptoProvider.checkReady();
             LOG.debug("LDAP bind for user {} answered from the successful bind cache", user);
             authContext.setDistinguishedName(cached.distinguishedName);
             if (readCanonicalName) {
@@ -241,6 +255,8 @@ public class LDAPAuthProvider implements AuthenticationProvider {
             // assumption that breaks when the field gets reused somewhere else later.
             authContext.setMemberOfGroups(Set.of());
         }
+
+        FipsTlsCryptoProvider.checkReady();
 
         // only a complete login is remembered: no memberOf group or no spelling can also mean the read failed, and
         // a hit would then replay that for the whole TTL
@@ -631,10 +647,8 @@ public class LDAPAuthProvider implements AuthenticationProvider {
 
     private void setSSLContext(Hashtable<String, String> env) throws Exception {
         SSLContext sslContext = SslUtils.createSSLContext(
-                Optional.empty(), /* For now, we don't support server to verify us(client). */
-                Optional.empty(),
                 Strings.isNullOrEmpty(trustStorePath) ? Optional.empty() : Optional.of(new File(trustStorePath)),
-                Strings.isNullOrEmpty(trustStorePwd) ? Optional.empty() : Optional.of(trustStorePwd));
+                Strings.isNullOrEmpty(trustStorePwd) ? Optional.empty() : Optional.of(trustStorePwd), trustStoreType);
         LdapSslSocketFactory.setSslContextForCurrentThread(sslContext);
         // Refer to https://docs.oracle.com/javase/jndi/tutorial/ldap/security/ssl.html.
         env.put("java.naming.ldap.factory.socket", LdapSslSocketFactory.class.getName());
@@ -703,6 +717,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
      */
     // Package-private so a test can assert the two timeouts below are actually set.
     Hashtable<String, String> buildEnv(String principal, String credentials) throws Exception {
+        FipsTlsCryptoProvider.checkReady();
         Hashtable<String, String> env = new Hashtable<>();
         env.put(Context.SECURITY_AUTHENTICATION, "simple");
         env.put(Context.SECURITY_CREDENTIALS, credentials);
@@ -761,6 +776,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
         try {
             //this will send a bind call to ldap server, throw exception if failed
             ctx = new InitialDirContext(env);
+            FipsTlsCryptoProvider.checkReady();
             if (requestedAttributes.length == 0) {
                 return new LdapUserEntry(dn, null);
             }
@@ -790,6 +806,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
         DirContext ctx = null;
         try {
             ctx = new InitialDirContext(env);
+            FipsTlsCryptoProvider.checkReady();
             // LdapName for the same reason as in checkPasswordAndReadAttributes().
             return ctx.getAttributes(new LdapName(dn), requestedAttributes);
         } finally {
@@ -840,6 +857,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
             String safeUser = escapeLdapValue(normalizedUser);
             String searchFilter = "(" + ldapSearchFilter + "=" + safeUser + ")";
             ctx = new InitialDirContext(env);
+            FipsTlsCryptoProvider.checkReady();
             NamingEnumeration<SearchResult> results = ctx.search(baseDN, searchFilter, sc);
 
             String userDN = null;
