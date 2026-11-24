@@ -42,6 +42,7 @@ import com.starrocks.backup.BackupJobInfo.BackupPartitionInfo;
 import com.starrocks.backup.BackupJobInfo.BackupPhysicalPartitionInfo;
 import com.starrocks.backup.BackupJobInfo.BackupTableInfo;
 import com.starrocks.backup.BackupJobInfo.BackupTabletInfo;
+import com.starrocks.backup.RestoreFileMapping.IdChain;
 import com.starrocks.backup.RestoreJob.RestoreJobState;
 import com.starrocks.backup.mv.MvRestoreContext;
 import com.starrocks.catalog.Catalog;
@@ -54,6 +55,7 @@ import com.starrocks.catalog.MaterializedIndex.IndexExtState;
 import com.starrocks.catalog.MaterializedView;
 import com.starrocks.catalog.MvId;
 import com.starrocks.catalog.OlapTable;
+import com.starrocks.catalog.OlapTable.OlapTableState;
 import com.starrocks.catalog.Partition;
 import com.starrocks.catalog.PhysicalPartition;
 import com.starrocks.catalog.Table;
@@ -69,9 +71,12 @@ import com.starrocks.persist.EditLog;
 import com.starrocks.persist.WALApplier;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.LocalMetastore;
+import com.starrocks.server.NodeMgr;
 import com.starrocks.sql.ast.KeysType;
 import com.starrocks.sql.ast.QueryStatement;
+import com.starrocks.system.Backend;
 import com.starrocks.system.SystemInfoService;
+import com.starrocks.task.AgentBatchTask;
 import com.starrocks.task.AgentTask;
 import com.starrocks.task.AgentTaskQueue;
 import com.starrocks.task.DirMoveTask;
@@ -1108,32 +1113,98 @@ public class RestoreJobTest {
         job.run();
     }
 
-    private List<DirMoveTask> moveCommittingJob(long timeoutMs, int moveTaskNum) {
-        new Expectations(globalStateMgr) {
+    // {table id, physical partition id, index id, tablet id} of existing tablets in CatalogMocker's db
+    private static final long[] TBL_TARGET = {CatalogMocker.TEST_TBL_ID,
+            CatalogMocker.TEST_SINGLE_PHYSICAL_PARTITION_ID, CatalogMocker.TEST_TBL_ID, CatalogMocker.TEST_TABLET0_ID};
+    private static final long[] TBL2_TARGET = {CatalogMocker.TEST_TBL2_ID, CatalogMocker.TEST_PH_PARTITION1_ID,
+            CatalogMocker.TEST_TBL2_ID, CatalogMocker.TEST_BASE_TABLET_P1_ID};
+
+    // A restore job in COMMIT or COMMITTING whose i-th target tablet is moved by backend BACKEND1_ID + i. In
+    // COMMITTING its MOVE tasks are queued and returned; in COMMIT only the snapshots are known, as after a
+    // failover. Tables in newTableIds count as created by the restore, the others as restored in place.
+    private List<DirMoveTask> restoreJobMovingInto(RestoreJobState state, long timeoutMs, Set<Long> newTableIds,
+                                                   Set<Long> droppedBackendIds, long[]... targets) {
+        SystemInfoService systemInfoService = new SystemInfoService();
+        NodeMgr nodeMgr = Deencapsulation.newInstance(NodeMgr.class);
+        Deencapsulation.setField(nodeMgr, "systemInfo", systemInfoService);
+        Deencapsulation.setField(globalStateMgr, "nodeMgr", nodeMgr);
+        new Expectations(systemInfoService) {
             {
-                globalStateMgr.getLocalMetastore().getDb(anyLong);
+                systemInfoService.getBackend(anyLong);
                 minTimes = 0;
-                result = db;
+                result = new Delegate<Backend>() {
+                    public Backend getBackend(long backendId) {
+                        return droppedBackendIds.contains(backendId) ? null
+                                : new Backend(backendId, "host" + backendId, 9050);
+                    }
+                };
             }
         };
+        new MockUp<LocalMetastore>() {
+            @Mock
+            public Database getDb(long dbId) {
+                return db;
+            }
+
+            @Mock
+            public Database getDb(String dbName) {
+                return db;
+            }
+
+            @Mock
+            public Table getTable(String dbName, String tblName) {
+                return db.getTable(tblName);
+            }
+
+            @Mock
+            public Table getTable(Long dbId, Long tableId) {
+                return db.getTable(tableId);
+            }
+        };
+        Assertions.assertNotNull(globalStateMgr.getLocalMetastore());
+
+        BackupJobInfo restoreJobInfo = new BackupJobInfo();
+        for (long[] target : targets) {
+            OlapTable table = (OlapTable) db.getTable(target[0]);
+            table.setState(OlapTableState.RESTORE);
+            BackupTableInfo tblInfo = new BackupTableInfo();
+            tblInfo.id = table.getId();
+            tblInfo.name = table.getName();
+            restoreJobInfo.tables.put(tblInfo.name, tblInfo);
+        }
         job = new RestoreJob(label, "2018-01-01 01:01:01", db.getId(), db.getFullName(),
-                new BackupJobInfo(), false, 3, timeoutMs,
+                restoreJobInfo, false, 3, timeoutMs,
                 globalStateMgr, repo.getId(), new BackupMeta(Lists.newArrayList()), new MvRestoreContext());
         job.setRepo(repo);
-        job.setState(RestoreJobState.COMMITTING);
+        job.setState(state);
+        List<Table> restoredTbls = Deencapsulation.getField(job, "restoredTbls");
+        newTableIds.forEach(tableId -> restoredTbls.add(db.getTable(tableId)));
         Map<Long, Long> unfinishedSignatureToId = Deencapsulation.getField(job, "unfinishedSignatureToId");
+        com.google.common.collect.Table<Long, Long, SnapshotInfo> snapshotInfos =
+                Deencapsulation.getField(job, "snapshotInfos");
         List<DirMoveTask> tasks = Lists.newArrayList();
-        for (int i = 0; i < moveTaskNum; i++) {
+        for (int i = 0; i < targets.length; i++) {
+            long[] target = targets[i];
+            long backendId = CatalogMocker.BACKEND1_ID + i;
+            job.getFileMapping().putMapping(new IdChain(target[0], target[1], target[2], target[3], (long) i),
+                    new IdChain(target[0], target[1], target[2], target[3], -1L), true);
+            snapshotInfos.put(target[3], backendId, new SnapshotInfo(db.getId(), target[0], target[1],
+                    target[2], target[3], backendId, 0, "/path/to/snapshot", Lists.newArrayList()));
+            if (state == RestoreJobState.COMMIT) {
+                continue;
+            }
             long signature = id.incrementAndGet();
-            long tabletId = id.incrementAndGet();
-            DirMoveTask task = new DirMoveTask(null, CatalogMocker.BACKEND1_ID + i, signature, job.getJobId(),
-                    db.getId(), CatalogMocker.TEST_TBL_ID, CatalogMocker.TEST_SINGLE_PARTITION_ID, tabletId, tabletId,
-                    "/path/to/snapshot", 0, true);
+            DirMoveTask task = new DirMoveTask(null, backendId, signature, job.getJobId(), db.getId(),
+                    target[0], target[1], target[3], target[3], "/path/to/snapshot", 0, true);
             AgentTaskQueue.addTask(task);
-            unfinishedSignatureToId.put(signature, tabletId);
+            unfinishedSignatureToId.put(signature, target[3]);
             tasks.add(task);
         }
         return tasks;
+    }
+
+    private List<DirMoveTask> committingJob(long timeoutMs, long[]... targets) {
+        return restoreJobMovingInto(RestoreJobState.COMMITTING, timeoutMs, Set.of(), Set.of(), targets);
     }
 
     private void finishMoveTask(DirMoveTask task) {
@@ -1143,10 +1214,21 @@ public class RestoreJobTest {
         AgentTaskQueue.removeTask(task.getBackendId(), TTaskType.MOVE, task.getSignature());
     }
 
+    private static long queued(List<DirMoveTask> tasks) {
+        return tasks.stream()
+                .filter(task -> AgentTaskQueue.getTask(task.getBackendId(), TTaskType.MOVE, task.getSignature()) != null)
+                .count();
+    }
+
+    private List<DirMoveTask> lastSentMoveTasks() {
+        AgentBatchTask batchTask = Deencapsulation.getField(job, "batchTask");
+        return batchTask.getAllTasks().stream().map(task -> (DirMoveTask) task).collect(Collectors.toList());
+    }
+
     // TC-300
     @Test
     public void testCancelIsRefusedWhileCommitting() {
-        List<DirMoveTask> tasks = moveCommittingJob(100000, 2);
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL2_TARGET);
         finishMoveTask(tasks.get(0));
 
         Status cancelStatus = job.cancel();
@@ -1169,7 +1251,7 @@ public class RestoreJobTest {
     // TC-301
     @Test
     public void testTimeoutDoesNotCancelWhileCommitting() {
-        List<DirMoveTask> tasks = moveCommittingJob(1000, 1);
+        List<DirMoveTask> tasks = committingJob(1000, TBL_TARGET);
         Deencapsulation.setField(job, "createTime", System.currentTimeMillis() - 60_000);
 
         job.run();
@@ -1183,6 +1265,83 @@ public class RestoreJobTest {
         finishMoveTask(unfinished);
         job.run();
         Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+    }
+
+    // TC-308
+    @Test
+    public void testJobResumedInCommitAfterFailoverIsNeitherCancelledNorTimedOut() {
+        restoreJobMovingInto(RestoreJobState.COMMIT, 1000, Set.of(), Set.of(), TBL_TARGET, TBL2_TARGET);
+        Deencapsulation.setField(job, "createTime", System.currentTimeMillis() - 60_000);
+
+        Status cancelStatus = job.cancel();
+        Assertions.assertFalse(cancelStatus.ok());
+        Assertions.assertEquals(RestoreJobState.COMMIT, job.getState());
+
+        job.run();
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+        List<DirMoveTask> resent = lastSentMoveTasks();
+        Assertions.assertEquals(2, resent.size());
+        Assertions.assertEquals(2, queued(resent));
+
+        resent.forEach(this::finishMoveTask);
+        job.run();
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+    }
+
+    // TC-309
+    @Test
+    public void testDroppedTargetTableSkipsItsMovesInsteadOfCancelling() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL2_TARGET);
+        finishMoveTask(tasks.get(0));
+        db.dropTable(CatalogMocker.TEST_TBL2_NAME);
+
+        job.run();
+
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+        Assertions.assertEquals(0, queued(tasks));
+        Assertions.assertEquals(OlapTableState.NORMAL, ((OlapTable) db.getTable(CatalogMocker.TEST_TBL_ID)).getState());
+    }
+
+    // TC-310
+    @Test
+    public void testCancelInCommittingIsAcceptedWhenTheRestoreOnlyCreatesTables() {
+        restoreJobMovingInto(RestoreJobState.COMMITTING, 100000, Set.of(CatalogMocker.TEST_TBL2_ID), Set.of(),
+                TBL2_TARGET);
+
+        Status cancelStatus = job.cancel();
+
+        Assertions.assertTrue(cancelStatus.ok(), cancelStatus.getErrMsg());
+        Assertions.assertEquals(RestoreJobState.CANCELLED, job.getState());
+        Assertions.assertNull(db.getTable(CatalogMocker.TEST_TBL2_ID));
+    }
+
+    // TC-311
+    @Test
+    public void testCancelInCommittingIsRefusedWhenTheRestoreAlsoOverwrites() {
+        restoreJobMovingInto(RestoreJobState.COMMITTING, 100000, Set.of(CatalogMocker.TEST_TBL2_ID), Set.of(),
+                TBL_TARGET, TBL2_TARGET);
+
+        Status cancelStatus = job.cancel();
+
+        Assertions.assertFalse(cancelStatus.ok());
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+        Assertions.assertNotNull(db.getTable(CatalogMocker.TEST_TBL2_ID));
+    }
+
+    // TC-312
+    @Test
+    public void testMovesOfADroppedBackendAreSkipped() {
+        List<DirMoveTask> tasks = restoreJobMovingInto(RestoreJobState.COMMITTING, 100000, Set.of(),
+                Set.of(CatalogMocker.BACKEND2_ID), TBL_TARGET, TBL2_TARGET);
+        finishMoveTask(tasks.get(0));
+
+        job.run();
+
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+        Assertions.assertEquals(0, queued(tasks));
     }
 
     @Test

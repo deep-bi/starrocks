@@ -104,6 +104,7 @@ import com.starrocks.server.WarehouseManager;
 import com.starrocks.sql.analyzer.SemanticException;
 import com.starrocks.sql.ast.BrokerDesc;
 import com.starrocks.sql.common.MetaUtils;
+import com.starrocks.system.SystemInfoService;
 import com.starrocks.task.AgentBatchTask;
 import com.starrocks.task.AgentTask;
 import com.starrocks.task.AgentTaskExecutor;
@@ -127,6 +128,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -375,7 +377,7 @@ public class RestoreJob extends AbstractJob {
             return;
         }
 
-        if (state != RestoreJobState.COMMITTING && System.currentTimeMillis() - createTime > timeoutMs) {
+        if (!isPastPointOfNoReturn() && System.currentTimeMillis() - createTime > timeoutMs) {
             status = new Status(ErrCode.TIMEOUT, "restore job with label: " + label + "  timeout.");
             cancelInternal(false);
             return;
@@ -437,6 +439,10 @@ public class RestoreJob extends AbstractJob {
         Database db = globalStateMgr.getLocalMetastore().getDb(dbId);
         if (db == null) {
             status = new Status(ErrCode.NOT_FOUND, "database " + dbId + " has been dropped");
+            return;
+        }
+        // Too late to roll back: a dropped target only loses its moves (see skipMovesNoLongerNeeded).
+        if (isPastPointOfNoReturn()) {
             return;
         }
 
@@ -1826,6 +1832,7 @@ public class RestoreJob extends AbstractJob {
     }
 
     protected void waitingAllTabletsCommitted() {
+        skipMovesNoLongerNeeded();
         if (unfinishedSignatureToId.isEmpty()) {
             LOG.info("finished to commit all tablet. {}", this);
             Status st = allTabletCommitted(false /* not replay */);
@@ -1838,6 +1845,61 @@ public class RestoreJob extends AbstractJob {
             return;
         }
         LOG.info("waiting {} tablets to commit. {}", unfinishedSignatureToId.size(), this);
+    }
+
+    // Waiting for these moves would block the job for good: a move into a tablet that was dropped can't succeed,
+    // and a BE dropped from the cluster never does its moves. The dropped BE's replicas are still set to the
+    // restored version when the job finishes, but their backend is gone, so the tablet scheduler clones them.
+    private void skipMovesNoLongerNeeded() {
+        Set<Long> droppedTargetTablets = droppedTargetTabletIds();
+        List<Long> skipped = Lists.newArrayList();
+        unfinishedSignatureToId.forEach((signature, tabletId) -> {
+            if (droppedTargetTablets.contains(tabletId)) {
+                skipped.add(signature);
+            }
+        });
+        SystemInfoService clusterInfo = globalStateMgr.getNodeMgr().getClusterInfo();
+        for (long backendId : snapshotInfos.columnKeySet()) {
+            if (clusterInfo.getBackend(backendId) != null) {
+                continue;
+            }
+            for (long signature : unfinishedSignatureToId.keySet()) {
+                if (AgentTaskQueue.getTask(backendId, TTaskType.MOVE, signature) != null) {
+                    skipped.add(signature);
+                }
+            }
+        }
+        for (long signature : skipped) {
+            LOG.warn("skip move task {} of tablet {}: its tablet or its backend was dropped. {}",
+                    signature, unfinishedSignatureToId.get(signature), this);
+            AgentTaskQueue.removeTaskOfType(TTaskType.MOVE, signature);
+            unfinishedSignatureToId.remove(signature);
+            taskProgress.remove(signature);
+            taskErrMsg.remove(signature);
+        }
+    }
+
+    private Set<Long> droppedTargetTabletIds() {
+        Set<Long> dropped = new HashSet<>();
+        Database db = globalStateMgr.getLocalMetastore().getDb(dbId);
+        if (db == null) {
+            return dropped;
+        }
+        Locker locker = new Locker();
+        locker.lockDatabase(db.getId(), LockType.READ);
+        try {
+            for (IdChain target : fileMapping.getMapping().keySet()) {
+                Table table = globalStateMgr.getLocalMetastore().getTable(db.getId(), target.getTblId());
+                PhysicalPartition partition = table instanceof OlapTable
+                        ? ((OlapTable) table).getPhysicalPartition(target.getPartId()) : null;
+                if (partition == null || partition.getIndex(target.getIdxId()) == null) {
+                    dropped.add(target.getTabletId());
+                }
+            }
+        } finally {
+            locker.unLockDatabase(db.getId(), LockType.READ);
+        }
+        return dropped;
     }
 
     private Status allTabletCommitted(boolean isReplay) {
@@ -2075,19 +2137,37 @@ public class RestoreJob extends AbstractJob {
             return new Status(ErrCode.COMMON_ERROR,
                     "Job with label " + label + " can not be cancelled. state: " + state);
         }
-        // In COMMITTING some BEs may already have moved the snapshot's files over the target's tablets, and
-        // the catalog can't be rolled back over them: the target would become unreadable. So the job only
-        // goes forward from here, resending the moves until each BE has done them.
-        if (state == RestoreJobState.COMMITTING) {
+        if (isPastPointOfNoReturn()) {
             return new Status(ErrCode.COMMON_ERROR, "Job with label " + label + " can not be cancelled in state "
-                    + state + ": some replicas may already hold the restored data. It finishes once every BE "
-                    + "has moved its files.");
+                    + state + ": it is moving restored data over existing tablets, and some replicas may already "
+                    + "hold it. It finishes when every BE has moved its files; the moves of a BE dropped from the "
+                    + "cluster are skipped.");
         }
 
         status = new Status(ErrCode.COMMON_ERROR, "user cancelled, current state: " + state.name());
         cancelInternal(false);
         MetricRepo.COUNTER_UNFINISHED_RESTORE_JOB.increase(-1L);
         return Status.OK;
+    }
+
+    // From COMMIT on, BEs may be moving the snapshot over tablets that existed before the restore (a new leader
+    // resumes a job in COMMIT, since COMMITTING isn't logged). Rolling the catalog back then would leave those
+    // replicas holding the snapshot's data at the snapshot's version, unreadable, so such a job only goes
+    // forward. A job that only creates tables or partitions can still be cancelled: they're dropped.
+    private boolean isPastPointOfNoReturn() {
+        return (state == RestoreJobState.COMMIT || state == RestoreJobState.COMMITTING)
+                && overwritesExistingPartitions();
+    }
+
+    private boolean overwritesExistingPartitions() {
+        Set<Long> createdTableIds = restoredTbls.stream().map(Table::getId).collect(Collectors.toSet());
+        Set<Long> createdPhysicalPartitionIds = restoredPartitions.stream()
+                .flatMap(entry -> entry.second.getSubPartitions().stream())
+                .map(PhysicalPartition::getId)
+                .collect(Collectors.toSet());
+        return fileMapping.getMapping().keySet().stream()
+                .anyMatch(target -> !createdTableIds.contains(target.getTblId())
+                        && !createdPhysicalPartitionIds.contains(target.getPartId()));
     }
 
     private void dropPhysicalPartitions(Table restoreTbl) {
