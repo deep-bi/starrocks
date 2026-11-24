@@ -374,7 +374,8 @@ public class RepositoryTest {
         return localFilePath;
     }
 
-    private Status uploadWhoseRenameFails(boolean finalFileLanded, List<String> deletedPaths) throws Exception {
+    // finalFileSize < 0: the final file isn't there after the failed rename
+    private Status uploadWhoseRenameFails(long finalFileSize, List<String> deletedPaths) throws Exception {
         new Expectations() {
             {
                 storage.delete(anyString);
@@ -398,8 +399,8 @@ public class RepositoryTest {
                 minTimes = 0;
                 result = new Delegate() {
                     public Status list(String remotePath, List<RemoteFile> result) {
-                        if (finalFileLanded && remotePath.contains(MD5_OF_A)) {
-                            result.add(new RemoteFile("__info_2026-11-23-10-00-00." + MD5_OF_A, true, 1));
+                        if (finalFileSize >= 0 && remotePath.contains(MD5_OF_A)) {
+                            result.add(new RemoteFile("__info_2026-11-23-10-00-00." + MD5_OF_A, true, finalFileSize));
                         }
                         return Status.OK;
                     }
@@ -420,7 +421,7 @@ public class RepositoryTest {
     @Test
     public void testUploadIsOkWhenRenameFailsAfterTheFinalFileLanded() throws Exception {
         List<String> deletedPaths = Lists.newArrayList();
-        Status st = uploadWhoseRenameFails(true, deletedPaths);
+        Status st = uploadWhoseRenameFails(1, deletedPaths);
         Assertions.assertTrue(st.ok(), st.getErrMsg());
         String tmpPath = location + "/__ss_snap1/__info_2026-11-23-10-00-00.part";
         Assertions.assertEquals(2, deletedPaths.stream().filter(tmpPath::equals).count(),
@@ -430,7 +431,14 @@ public class RepositoryTest {
     // TC-305
     @Test
     public void testUploadFailsWhenRenameFailsAndTheFinalFileIsMissing() throws Exception {
-        Status st = uploadWhoseRenameFails(false, Lists.newArrayList());
+        Status st = uploadWhoseRenameFails(-1, Lists.newArrayList());
+        Assertions.assertFalse(st.ok());
+    }
+
+    // TC-305b
+    @Test
+    public void testUploadFailsWhenRenameFailsAndTheFinalFileHasAnotherSize() throws Exception {
+        Status st = uploadWhoseRenameFails(2, Lists.newArrayList());
         Assertions.assertFalse(st.ok());
     }
 
