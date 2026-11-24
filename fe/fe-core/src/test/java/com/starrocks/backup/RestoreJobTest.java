@@ -74,6 +74,7 @@ import com.starrocks.sql.ast.QueryStatement;
 import com.starrocks.system.SystemInfoService;
 import com.starrocks.task.AgentTask;
 import com.starrocks.task.AgentTaskQueue;
+import com.starrocks.task.DirMoveTask;
 import com.starrocks.task.SnapshotTask;
 import com.starrocks.thrift.TBackend;
 import com.starrocks.thrift.TFinishTaskRequest;
@@ -1105,6 +1106,83 @@ public class RestoreJobTest {
         job.addRestoredFunctions(db);
         job.run();
         job.run();
+    }
+
+    private List<DirMoveTask> moveCommittingJob(long timeoutMs, int moveTaskNum) {
+        new Expectations(globalStateMgr) {
+            {
+                globalStateMgr.getLocalMetastore().getDb(anyLong);
+                minTimes = 0;
+                result = db;
+            }
+        };
+        job = new RestoreJob(label, "2018-01-01 01:01:01", db.getId(), db.getFullName(),
+                new BackupJobInfo(), false, 3, timeoutMs,
+                globalStateMgr, repo.getId(), new BackupMeta(Lists.newArrayList()), new MvRestoreContext());
+        job.setRepo(repo);
+        job.setState(RestoreJobState.COMMITTING);
+        Map<Long, Long> unfinishedSignatureToId = Deencapsulation.getField(job, "unfinishedSignatureToId");
+        List<DirMoveTask> tasks = Lists.newArrayList();
+        for (int i = 0; i < moveTaskNum; i++) {
+            long signature = id.incrementAndGet();
+            long tabletId = id.incrementAndGet();
+            DirMoveTask task = new DirMoveTask(null, CatalogMocker.BACKEND1_ID + i, signature, job.getJobId(),
+                    db.getId(), CatalogMocker.TEST_TBL_ID, CatalogMocker.TEST_SINGLE_PARTITION_ID, tabletId, tabletId,
+                    "/path/to/snapshot", 0, true);
+            AgentTaskQueue.addTask(task);
+            unfinishedSignatureToId.put(signature, tabletId);
+            tasks.add(task);
+        }
+        return tasks;
+    }
+
+    private void finishMoveTask(DirMoveTask task) {
+        TFinishTaskRequest request = new TFinishTaskRequest(new TBackend("", 0, 1), TTaskType.MOVE,
+                task.getSignature(), new TStatus(TStatusCode.OK));
+        Assertions.assertTrue(job.finishDirMoveTask(task, request));
+        AgentTaskQueue.removeTask(task.getBackendId(), TTaskType.MOVE, task.getSignature());
+    }
+
+    // TC-300
+    @Test
+    public void testCancelIsRefusedWhileCommitting() {
+        List<DirMoveTask> tasks = moveCommittingJob(100000, 2);
+        finishMoveTask(tasks.get(0));
+
+        Status cancelStatus = job.cancel();
+
+        Assertions.assertFalse(cancelStatus.ok());
+        Assertions.assertTrue(cancelStatus.getErrMsg().contains("COMMITTING"), cancelStatus.getErrMsg());
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        DirMoveTask unfinished = tasks.get(1);
+        Assertions.assertNotNull(
+                AgentTaskQueue.getTask(unfinished.getBackendId(), TTaskType.MOVE, unfinished.getSignature()));
+
+        job.run();
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+        finishMoveTask(unfinished);
+        job.run();
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+    }
+
+    // TC-301
+    @Test
+    public void testTimeoutDoesNotCancelWhileCommitting() {
+        List<DirMoveTask> tasks = moveCommittingJob(1000, 1);
+        Deencapsulation.setField(job, "createTime", System.currentTimeMillis() - 60_000);
+
+        job.run();
+
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        DirMoveTask unfinished = tasks.get(0);
+        Assertions.assertNotNull(
+                AgentTaskQueue.getTask(unfinished.getBackendId(), TTaskType.MOVE, unfinished.getSignature()));
+
+        finishMoveTask(unfinished);
+        job.run();
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
     }
 
     @Test

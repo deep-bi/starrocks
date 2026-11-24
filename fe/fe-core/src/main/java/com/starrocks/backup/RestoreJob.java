@@ -375,7 +375,7 @@ public class RestoreJob extends AbstractJob {
             return;
         }
 
-        if (System.currentTimeMillis() - createTime > timeoutMs) {
+        if (state != RestoreJobState.COMMITTING && System.currentTimeMillis() - createTime > timeoutMs) {
             status = new Status(ErrCode.TIMEOUT, "restore job with label: " + label + "  timeout.");
             cancelInternal(false);
             return;
@@ -2074,6 +2074,14 @@ public class RestoreJob extends AbstractJob {
         if (isDone()) {
             return new Status(ErrCode.COMMON_ERROR,
                     "Job with label " + label + " can not be cancelled. state: " + state);
+        }
+        // In COMMITTING some BEs may already have moved the snapshot's files over the target's tablets, and
+        // the catalog can't be rolled back over them: the target would become unreadable. So the job only
+        // goes forward from here, resending the moves until each BE has done them.
+        if (state == RestoreJobState.COMMITTING) {
+            return new Status(ErrCode.COMMON_ERROR, "Job with label " + label + " can not be cancelled in state "
+                    + state + ": some replicas may already hold the restored data. It finishes once every BE "
+                    + "has moved its files.");
         }
 
         status = new Status(ErrCode.COMMON_ERROR, "user cancelled, current state: " + state.name());
