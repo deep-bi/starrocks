@@ -437,10 +437,24 @@ public class Repository implements Writable, GsonPostProcessable {
         // rename tmp file with checksum named file
         st = storage.rename(tmpRemotePath, finalRemotePath);
         if (!st.ok()) {
-            return st;
+            return finishFailedRename(st, tmpRemotePath, finalRemotePath);
         }
         LOG.info("finished to upload local file {} to remote file: {}", localFilePath, finalRemotePath);
         return st;
+    }
+
+    // On object stores a rename is a copy then a delete, and one error covers both. If the copy landed, the
+    // upload is done: only a leftover .part remains, which readers ignore.
+    private Status finishFailedRename(Status renameStatus, String tmpRemotePath, String finalRemotePath) {
+        List<RemoteFile> finalFiles = Lists.newArrayList();
+        Status st = storage.list(finalRemotePath, finalFiles);
+        if (!st.ok() || finalFiles.isEmpty()) {
+            return renameStatus;
+        }
+        st = storage.delete(tmpRemotePath);
+        LOG.warn("rename of {} to {} failed ({}), but the final file exists; deleting the tmp file again: {}",
+                tmpRemotePath, finalRemotePath, renameStatus.getErrMsg(), st.ok() ? "done" : st.getErrMsg());
+        return Status.OK;
     }
 
     // remoteFilePath must be a file(not dir) and does not contain checksum
@@ -451,6 +465,8 @@ public class Repository implements Writable, GsonPostProcessable {
         if (!status.ok()) {
             return status;
         }
+        // A .part left beside the final file by an upload whose rename didn't delete it is never the one to read.
+        remoteFiles.removeIf(file -> file.getName().endsWith(CHECKSUM_SEPARATOR + SUFFIX_TMP_FILE));
         if (remoteFiles.size() != 1) {
             return new Status(ErrCode.COMMON_ERROR,
                     "Expected one file with path: " + remoteFilePath + ". get: " + remoteFiles.size());

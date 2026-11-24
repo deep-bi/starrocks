@@ -363,4 +363,113 @@ public class RepositoryTest {
         Assertions.assertEquals("OK", info.get(2));
         Assertions.assertEquals("2026-11-23-10-00-00", info.get(1));
     }
+
+    private static final String MD5_OF_A = "0cc175b9c0f1b6a831c399e269772661";
+
+    private String writeLocalFileOfA() throws FileNotFoundException {
+        String localFilePath = "./tmp_" + System.nanoTime();
+        try (PrintWriter out = new PrintWriter(localFilePath)) {
+            out.print("a");
+        }
+        return localFilePath;
+    }
+
+    private Status uploadWhoseRenameFails(boolean finalFileLanded, List<String> deletedPaths) throws Exception {
+        new Expectations() {
+            {
+                storage.delete(anyString);
+                minTimes = 0;
+                result = new Delegate() {
+                    public Status delete(String remotePath) {
+                        deletedPaths.add(remotePath);
+                        return Status.OK;
+                    }
+                };
+
+                storage.upload(anyString, anyString);
+                minTimes = 0;
+                result = Status.OK;
+
+                storage.rename(anyString, anyString);
+                minTimes = 0;
+                result = new Status(Status.ErrCode.COMMON_ERROR, "failed to delete the source after the copy");
+
+                storage.list(anyString, (List<RemoteFile>) any);
+                minTimes = 0;
+                result = new Delegate() {
+                    public Status list(String remotePath, List<RemoteFile> result) {
+                        if (finalFileLanded && remotePath.contains(MD5_OF_A)) {
+                            result.add(new RemoteFile("__info_2026-11-23-10-00-00." + MD5_OF_A, true, 1));
+                        }
+                        return Status.OK;
+                    }
+                };
+            }
+        };
+
+        repo = new Repository(10000, "repo", false, location, storage);
+        String localFilePath = writeLocalFileOfA();
+        try {
+            return repo.upload(localFilePath, location + "/__ss_snap1/__info_2026-11-23-10-00-00");
+        } finally {
+            new File(localFilePath).delete();
+        }
+    }
+
+    // TC-305
+    @Test
+    public void testUploadIsOkWhenRenameFailsAfterTheFinalFileLanded() throws Exception {
+        List<String> deletedPaths = Lists.newArrayList();
+        Status st = uploadWhoseRenameFails(true, deletedPaths);
+        Assertions.assertTrue(st.ok(), st.getErrMsg());
+        String tmpPath = location + "/__ss_snap1/__info_2026-11-23-10-00-00.part";
+        Assertions.assertEquals(2, deletedPaths.stream().filter(tmpPath::equals).count(),
+                "the .part is deleted before the upload and once more after the failed rename: " + deletedPaths);
+    }
+
+    // TC-305
+    @Test
+    public void testUploadFailsWhenRenameFailsAndTheFinalFileIsMissing() throws Exception {
+        Status st = uploadWhoseRenameFails(false, Lists.newArrayList());
+        Assertions.assertFalse(st.ok());
+    }
+
+    // TC-306
+    @Test
+    public void testDownloadIgnoresLeftoverTmpFileBesideTheFinalOne() throws Exception {
+        List<String> downloadedPaths = Lists.newArrayList();
+        new Expectations() {
+            {
+                storage.list(anyString, (List<RemoteFile>) any);
+                minTimes = 0;
+                result = new Delegate() {
+                    public Status list(String remotePath, List<RemoteFile> result) {
+                        result.add(new RemoteFile("__info_2026-11-23-10-00-00." + MD5_OF_A, true, 1));
+                        result.add(new RemoteFile("__info_2026-11-23-10-00-00.part", true, 1));
+                        return Status.OK;
+                    }
+                };
+
+                storage.downloadWithFileSize(anyString, anyString, anyLong);
+                minTimes = 0;
+                result = new Delegate() {
+                    public Status downloadWithFileSize(String remoteFilePath, String localFilePath, long fileSize) {
+                        downloadedPaths.add(remoteFilePath);
+                        return Status.OK;
+                    }
+                };
+            }
+        };
+
+        repo = new Repository(10000, "repo", false, location, storage);
+        String localFilePath = writeLocalFileOfA();
+        try {
+            Status st = repo.download(location + "/__ss_snap1/__info_2026-11-23-10-00-00", localFilePath);
+            Assertions.assertTrue(st.ok(), st.getErrMsg());
+            Assertions.assertEquals(List.of(location + "/__ss_snap1/__info_2026-11-23-10-00-00." + MD5_OF_A),
+                    downloadedPaths);
+        } finally {
+            new File(localFilePath).delete();
+        }
+    }
 }
