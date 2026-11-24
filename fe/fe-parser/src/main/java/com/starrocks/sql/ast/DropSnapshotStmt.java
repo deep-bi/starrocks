@@ -83,14 +83,4 @@ public class DropSnapshotStmt extends DdlStmt {
     public <R, C> R accept(AstVisitor<R, C> visitor, C context) {
         return visitor.visitDropSnapshotStatement(this, context);
     }
-
-    @Override
-    public String toSql() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("DROP SNAPSHOT ON ").append(repoName);
-        if (where != null) {
-            sb.append(" WHERE ").append(where.toSql());
-        }
-        return sb.toString();
-    }
 }

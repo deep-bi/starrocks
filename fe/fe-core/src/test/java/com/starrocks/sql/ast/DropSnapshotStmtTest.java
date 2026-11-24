@@ -14,10 +14,6 @@
 
 package com.starrocks.sql.ast;
 
-import com.starrocks.sql.ast.expression.BinaryPredicate;
-import com.starrocks.sql.ast.expression.BinaryType;
-import com.starrocks.sql.ast.expression.SlotRef;
-import com.starrocks.sql.ast.expression.StringLiteral;
 import com.starrocks.sql.parser.NodePosition;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -66,27 +62,6 @@ public class DropSnapshotStmtTest {
         Assertions.assertEquals(2, stmt.getSnapshotNames().size());
         Assertions.assertTrue(stmt.getSnapshotNames().contains("snapshot1"));
         Assertions.assertTrue(stmt.getSnapshotNames().contains("snapshot2"));
-    }
-
-    @Test
-    public void testToSqlWithoutWhere() {
-        DropSnapshotStmt stmt = new DropSnapshotStmt("test_repo", null);
-        String sql = stmt.toSql();
-        Assertions.assertEquals("DROP SNAPSHOT ON test_repo", sql);
-    }
-
-    @Test
-    public void testToSqlWithWhere() {
-        // Create a simple WHERE clause: SNAPSHOT = 'test_snapshot'
-        SlotRef slotRef = new SlotRef(null, "SNAPSHOT");
-        StringLiteral stringLiteral = new StringLiteral("test_snapshot");
-        BinaryPredicate where = new BinaryPredicate(BinaryType.EQ, slotRef, stringLiteral);
-        
-        DropSnapshotStmt stmt = new DropSnapshotStmt("test_repo", where);
-        String sql = stmt.toSql();
-        Assertions.assertTrue(sql.startsWith("DROP SNAPSHOT ON test_repo WHERE"));
-        Assertions.assertTrue(sql.contains("SNAPSHOT"));
-        Assertions.assertTrue(sql.contains("test_snapshot"));
     }
 
     @Test

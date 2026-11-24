@@ -210,20 +210,6 @@ public class DropSnapshotParserTest {
     }
 
     @Test
-    public void testParseDropSnapshotToSql() {
-        String originalSql = "DROP SNAPSHOT ON repo WHERE SNAPSHOT = 'backup1'";
-        List<StatementBase> statements = SqlParser.parse(originalSql, 0);
-        
-        Assertions.assertEquals(1, statements.size());
-        DropSnapshotStmt stmt = (DropSnapshotStmt) statements.get(0);
-        
-        String generatedSql = stmt.toSql();
-        Assertions.assertNotNull(generatedSql);
-        Assertions.assertTrue(generatedSql.contains("DROP SNAPSHOT ON repo"));
-        Assertions.assertTrue(generatedSql.contains("WHERE"));
-    }
-
-    @Test
     public void testParseDropSnapshotWhitespace() {
         // Test various whitespace scenarios
         String sql1 = "DROP SNAPSHOT ON repo WHERE SNAPSHOT='backup1'";

@@ -89,28 +89,6 @@ public class DropSnapshotIntegrationTest {
     }
 
     @Test
-    public void testDropSnapshotToSql() {
-        // Test that parsed statement can be converted back to SQL
-        String originalSql = "DROP SNAPSHOT ON repo WHERE SNAPSHOT = 'backup1'";
-        
-        try {
-            List<StatementBase> statements = SqlParser.parse(originalSql, 0);
-            DropSnapshotStmt stmt = (DropSnapshotStmt) statements.get(0);
-            
-            String generatedSql = stmt.toSql();
-            Assertions.assertNotNull(generatedSql, "Generated SQL should not be null");
-            Assertions.assertTrue(generatedSql.contains("DROP SNAPSHOT"), "Generated SQL should contain DROP SNAPSHOT");
-            Assertions.assertTrue(generatedSql.contains("repo"), "Generated SQL should contain repository name");
-            
-            System.out.println("✓ DROP SNAPSHOT toSql() test passed");
-            System.out.println("  Original: " + originalSql);
-            System.out.println("  Generated: " + generatedSql);
-        } catch (Exception e) {
-            Assertions.fail("Failed to convert DROP SNAPSHOT statement to SQL: " + e.getMessage());
-        }
-    }
-
-    @Test
     public void testDropSnapshotAstProperties() {
         // Test AST node properties
         String sql = "DROP SNAPSHOT ON test_repo WHERE SNAPSHOT = 'test_backup'";

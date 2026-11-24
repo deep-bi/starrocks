@@ -85,25 +85,6 @@ public class DropSnapshotTest {
     }
 
     @Test
-    public void testDropSnapshotStmtToSql() {
-        // Test toSql() method functionality
-        String repoName = "test_repo";
-
-        // Test basic statement without WHERE clause
-        DropSnapshotStmt stmt1 = new DropSnapshotStmt(repoName, null);
-        String sql1 = stmt1.toSql();
-        Assertions.assertTrue(sql1.contains("DROP SNAPSHOT"));
-        Assertions.assertTrue(sql1.contains(repoName));
-
-        // Test with snapshot name
-        DropSnapshotStmt stmt2 = new DropSnapshotStmt(repoName, null);
-        stmt2.setSnapshotName("test_snapshot");
-        String sql2 = stmt2.toSql();
-        Assertions.assertTrue(sql2.contains("DROP SNAPSHOT"));
-        Assertions.assertTrue(sql2.contains(repoName));
-    }
-
-    @Test
     public void testDropSnapshotStmtEdgeCases() {
         // Test edge cases and boundary conditions
         String repoName = "test_repo";
