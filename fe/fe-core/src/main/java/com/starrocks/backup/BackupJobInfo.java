@@ -581,6 +581,30 @@ public class BackupJobInfo implements Writable {
         return manifests;
     }
 
+    // Each tablet's dir under a snapshot's content dir, as getFilePath(IdChain) builds it for a restore.
+    public Map<Long, String> getTabletPaths() {
+        Map<Long, String> paths = Maps.newHashMap();
+        for (BackupTableInfo tableInfo : tables.values()) {
+            for (BackupPartitionInfo partitionInfo : tableInfo.partitions.values()) {
+                addTabletPaths(paths, tableInfo.id, partitionInfo.id, partitionInfo.indexes.values());
+                for (BackupPhysicalPartitionInfo physicalInfo : partitionInfo.subPartitions.values()) {
+                    addTabletPaths(paths, tableInfo.id, physicalInfo.id, physicalInfo.indexes.values());
+                }
+            }
+        }
+        return paths;
+    }
+
+    private void addTabletPaths(Map<Long, String> paths, long tblId, long partId, Collection<BackupIndexInfo> indexes) {
+        for (BackupIndexInfo indexInfo : indexes) {
+            for (BackupTabletInfo tabletInfo : indexInfo.tablets) {
+                paths.put(tabletInfo.id, Joiner.on("/").join(Repository.PREFIX_DB + dbId, Repository.PREFIX_TBL + tblId,
+                        Repository.PREFIX_PART + partId, Repository.PREFIX_IDX + indexInfo.id,
+                        Repository.PREFIX_COMMON + tabletInfo.id));
+            }
+        }
+    }
+
     public void setManifests(Map<Long, List<ManifestEntry>> tabletManifests) {
         for (BackupTableInfo tableInfo : tables.values()) {
             for (BackupPartitionInfo partitionInfo : tableInfo.partitions.values()) {

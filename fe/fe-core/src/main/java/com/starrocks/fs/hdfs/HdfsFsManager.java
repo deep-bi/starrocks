@@ -40,7 +40,9 @@ import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.FileUtil;
+import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.RemoteIterator;
 import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.logging.log4j.LogManager;
@@ -1257,6 +1259,41 @@ public class HdfsFsManager {
             LOG.error("errors while get file status ", e);
             throw new StarRocksException("Fail to get file status: " + e.getMessage(), e);
         }
+    }
+
+    // Files at every level below path, named relative to it. S3A serves this as one flat paged listing instead of
+    // a walk of the directories. A path that doesn't exist has no files.
+    public List<TBrokerFileStatus> listFilesRecursive(String path, Map<String, String> properties)
+            throws StarRocksException {
+        WildcardURI pathUri = new WildcardURI(path);
+        HdfsFs fileSystem = getFileSystem(path, properties, null);
+        Path root = new Path(pathUri.getPath());
+        String rootPrefix = root.toUri().getPath() + "/";
+        List<TBrokerFileStatus> result = new ArrayList<>();
+        try {
+            RemoteIterator<LocatedFileStatus> files = fileSystem.getDFSFileSystem().listFiles(root, true);
+            while (files.hasNext()) {
+                LocatedFileStatus file = files.next();
+                String filePath = file.getPath().toUri().getPath();
+                if (!filePath.startsWith(rootPrefix)) {
+                    throw new StarRocksException("listing of " + path + " returned " + filePath);
+                }
+                result.add(new TBrokerFileStatus(filePath.substring(rootPrefix.length()), false, file.getLen(),
+                        true));
+            }
+        } catch (FileNotFoundException e) {
+            return new ArrayList<>(0);
+        } catch (InterruptedIOException e) {
+            Thread.interrupted(); // clear interrupted flag
+            LOG.error("Interrupted while list path: " + path, e);
+            throw new StarRocksException("Failed to list path: " + path, e);
+        } catch (StarRocksException e) {
+            throw e;
+        } catch (Exception e) {
+            LOG.error("errors while listing files of " + path, e);
+            throw new StarRocksException("Failed to list files of " + path + ": " + e.getMessage(), e);
+        }
+        return result;
     }
 
     public List<TBrokerFileStatus> listPath(String path, boolean fileNameOnly, Map<String, String> loadProperties)

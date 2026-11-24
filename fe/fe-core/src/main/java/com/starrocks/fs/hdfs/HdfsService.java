@@ -78,6 +78,12 @@ public class HdfsService {
         }
     }
 
+    public List<TBrokerFileStatus> listFilesRecursive(String path, Map<String, String> properties)
+            throws StarRocksException {
+        LOG.info("receive a recursive list files request, path: {}", path);
+        return fileSystemManager.listFilesRecursive(path, properties);
+    }
+
     public List<FileStatus> listFileMeta(String path, Map<String, String> properties, boolean skipDir)
             throws StarRocksException {
         LOG.info("try to list file meta: {}", path);

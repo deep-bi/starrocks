@@ -795,9 +795,25 @@ public class BackupJob extends AbstractJob {
         }
     }
 
+    private void checkReusedFilesExist() {
+        Status st = repo.checkManifestFilesExist(jobInfo, entry -> !entry.getHolder().equals(label));
+        if (!st.ok()) {
+            status = new Status(st.getErrCode(), "incremental backup " + label + " would reuse files that are gone: "
+                    + st.getErrMsg());
+        }
+    }
+
     private void saveMetaInfo() {
+        jobInfo = BackupJobInfo.fromCatalog(createTime, label, dbName, dbId, backupMeta.getTables().values(),
+                snapshotInfos);
+        jobInfo.baseSnapshot = isIncremental() ? incrementalBase.getLabel() : null;
+        jobInfo.setManifests(tabletManifests);
         if (isIncremental()) {
             checkHoldersExist();
+            if (!status.ok()) {
+                return;
+            }
+            checkReusedFilesExist();
             if (!status.ok()) {
                 return;
             }
@@ -840,10 +856,6 @@ public class BackupJob extends AbstractJob {
             localMetaInfoFilePath = metaInfoFile.getAbsolutePath();
 
             // 3. save job info file
-            jobInfo = BackupJobInfo.fromCatalog(createTime, label, dbName, dbId, backupMeta.getTables().values(),
-                    snapshotInfos);
-            jobInfo.baseSnapshot = isIncremental() ? incrementalBase.getLabel() : null;
-            jobInfo.setManifests(tabletManifests);
             LOG.debug("job info: {}. {}", jobInfo, this);
             File jobInfoFile = new File(jobDir, Repository.PREFIX_JOB_INFO + createTimeStr);
             if (!jobInfoFile.createNewFile()) {

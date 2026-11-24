@@ -38,6 +38,8 @@ import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
+import com.google.common.collect.Sets;
 import com.google.gson.annotations.SerializedName;
 import com.starrocks.backup.Status.ErrCode;
 import com.starrocks.catalog.FsBroker;
@@ -65,6 +67,10 @@ import java.nio.file.Paths;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /*
  * Repository represents a remote storage for backup to or restore from
@@ -288,10 +294,53 @@ public class Repository implements Writable, GsonPostProcessable {
     }
 
     public String getRepoPath(String label, String childPath, boolean incremental) {
+        return getContentPath(label, incremental) + PATH_DELIMITER + childPath;
+    }
+
+    private String getContentPath(String label, boolean incremental) {
         return Joiner.on(PATH_DELIMITER).join(location, joinPrefix(prefixRepo, name),
                 joinPrefix(PREFIX_SNAPSHOT_DIR, label),
-                incremental ? DIR_SNAPSHOT_CONTENT_INC : DIR_SNAPSHOT_CONTENT,
-                childPath);
+                incremental ? DIR_SNAPSHOT_CONTENT_INC : DIR_SNAPSHOT_CONTENT);
+    }
+
+    // One recursive listing per holder, not one per tablet: a snapshot can name 100k tablets. Finds files a
+    // bucket lifecycle rule or a hand prune removed, which would otherwise only fail a later restore.
+    public Status checkManifestFilesExist(BackupJobInfo info, Predicate<ManifestEntry> needsCheck) {
+        Map<Long, String> tabletPaths = info.getTabletPaths();
+        Map<String, String> holderByContentPath = Maps.newTreeMap();
+        Map<String, Set<String>> expectedByContentPath = Maps.newHashMap();
+        for (Map.Entry<Long, List<ManifestEntry>> manifest : info.getManifests().entrySet()) {
+            String tabletPath = tabletPaths.get(manifest.getKey());
+            for (ManifestEntry entry : manifest.getValue()) {
+                if (!needsCheck.test(entry)) {
+                    continue;
+                }
+                String contentPath = getContentPath(entry.getHolder(), entry.isHolderIncremental());
+                holderByContentPath.put(contentPath, entry.getHolder());
+                expectedByContentPath.computeIfAbsent(contentPath, k -> Sets.newTreeSet())
+                        .add(tabletPath + PATH_DELIMITER + entry.getFile());
+            }
+        }
+
+        List<String> missing = Lists.newArrayList();
+        for (Map.Entry<String, String> holder : holderByContentPath.entrySet()) {
+            List<RemoteFile> listed = Lists.newArrayList();
+            Status st = storage.listRecursive(holder.getKey(), listed);
+            if (!st.ok()) {
+                return st;
+            }
+            Set<String> present = listed.stream().map(RemoteFile::getName).collect(Collectors.toSet());
+            for (String file : expectedByContentPath.get(holder.getKey())) {
+                if (!present.contains(file)) {
+                    missing.add("file " + file + " of snapshot '" + holder.getValue() + "'");
+                }
+            }
+        }
+        if (missing.isEmpty()) {
+            return Status.OK;
+        }
+        return new Status(ErrCode.NOT_FOUND, missing.size() + " file(s) missing from repository " + name + ", "
+                + missing.get(0) + (missing.size() > 1 ? " and " + (missing.size() - 1) + " more" : ""));
     }
 
     // Check if this repo is available.
@@ -422,9 +471,9 @@ public class Repository implements Writable, GsonPostProcessable {
     }
 
     // The snapshots whose manifests name this one as the holder of a file, sorted. Reads every snapshot's
-    // __info in the repository, so only the detailed SHOW SNAPSHOT asks for it. A snapshot without a readable
-    // __info (still running, or broken) can't be a dependent and is skipped.
-    private List<String> getDependents(String label) {
+    // __info in the repository, so only the detailed SHOW SNAPSHOT asks for it. A snapshot whose __info can't be
+    // read (still running, or broken) goes to unknown with the reason: it may be a dependent.
+    private List<String> getDependents(String label, Map<String, String> unknown) {
         List<String> snapshotNames = Lists.newArrayList();
         Status st = listSnapshots(snapshotNames);
         if (!st.ok()) {
@@ -432,8 +481,13 @@ public class Repository implements Writable, GsonPostProcessable {
         }
         List<String> dependents = Lists.newArrayList();
         for (String snapshotName : snapshotNames) {
+            if (snapshotName.equals(label)) {
+                continue;
+            }
             List<BackupJobInfo> infos = Lists.newArrayList();
-            if (snapshotName.equals(label) || !getSnapshotInfoFile(snapshotName, infos).ok()) {
+            Status infoStatus = getSnapshotInfoFile(snapshotName, infos);
+            if (!infoStatus.ok()) {
+                unknown.put(snapshotName, infoStatus.getErrMsg());
                 continue;
             }
             boolean pointsHere = infos.get(0).getManifests().values().stream()
@@ -738,7 +792,12 @@ public class Repository implements Writable, GsonPostProcessable {
                         info.add(timestamp);
                         info.add(jobInfo.dbName);
                         JSONObject details = jobInfo.toJson(false);
-                        details.put("dependents", new JSONArray(getDependents(snapshotName)));
+                        Map<String, String> unknown = Maps.newTreeMap();
+                        details.put("dependents", new JSONArray(getDependents(snapshotName, unknown)));
+                        JSONArray dependentsUnknown = new JSONArray();
+                        unknown.forEach((snapshot, reason) -> dependentsUnknown.put(
+                                new JSONObject().put("snapshot", snapshot).put("reason", reason)));
+                        details.put("dependents_unknown", dependentsUnknown);
                         info.add(details.toString(1));
                         info.add("OK");
                     } catch (IOException e) {

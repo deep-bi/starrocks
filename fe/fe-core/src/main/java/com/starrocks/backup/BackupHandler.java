@@ -296,6 +296,11 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             }
             Preconditions.checkState(infos.size() == 1);
             jobInfo = infos.get(0);
+            if (jobInfo.snapshotFormatVersion > BackupJobInfo.SNAPSHOT_FORMAT_VERSION) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + stmt.getLabel()
+                        + "' has snapshot format version " + jobInfo.snapshotFormatVersion
+                        + ", which this FE does not support");
+            }
 
             if (jobInfo.dbName == null || jobInfo.dbName.isEmpty()) {
                 // if jobInfo.dbName == null, means that this snapshot only contains external catalog info
@@ -602,6 +607,13 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
         if (stmt.containsExternalCatalog()) {
             checkAndFilterRestoreCatalogsInBackupMeta(stmt, backupMeta);
+        }
+
+        // After the filters above, so only the files of what is restored are checked.
+        Status filesStatus = repository.checkManifestFilesExist(jobInfo, entry -> true);
+        if (!filesStatus.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + stmt.getLabel()
+                    + "' can not be restored: " + filesStatus.getErrMsg());
         }
 
         // Create a restore job

@@ -128,6 +128,10 @@ public class BackupJobIncrementalTest {
     private final List<String> uploadedByFe = Lists.newArrayList();
     // the repository lists an __info file for every snapshot except these
     private final Set<String> deletedSnapshots = Sets.newHashSet();
+    // the repository lists an __info file for these, but downloading it fails
+    private final Set<String> unreadableSnapshots = Sets.newHashSet();
+    // every file the bases' manifests name, unless a test removes one
+    private final RepoContent repoContent = new RepoContent();
     // the snapshots the repository lists as directories, with the local file served as each one's __info
     private final Map<String, String> repoInfoFiles = Maps.newTreeMap();
     private final Repository repo = new Repository(REPO_ID, "repo", false, "my_repo",
@@ -261,6 +265,9 @@ public class BackupJobIncrementalTest {
                 if (!repoInfoFiles.containsKey(label)) {
                     return new Status(Status.ErrCode.NOT_FOUND, "no such file: " + remoteFilePath);
                 }
+                if (unreadableSnapshots.contains(label)) {
+                    return new Status(Status.ErrCode.COMMON_ERROR, "download failed: " + remoteFilePath);
+                }
                 Files.copy(Path.of(repoInfoFiles.get(label)), Path.of(localFilePath),
                         StandardCopyOption.REPLACE_EXISTING);
                 return Status.OK;
@@ -279,6 +286,11 @@ public class BackupJobIncrementalTest {
                             true, 100));
                 }
                 return Status.OK;
+            }
+
+            @Mock
+            Status listRecursive(String remotePath, List<RemoteFile> result) {
+                return repoContent.listRecursive(remotePath, result);
             }
         };
 
@@ -749,6 +761,29 @@ public class BackupJobIncrementalTest {
         Assertions.assertEquals(List.of(), dependents("inc2"));
     }
 
+    // TC-324: "broken" lists an __info that can't be downloaded; "running" has no __info yet.
+    @Test
+    public void detailedShowSnapshotListsSnapshotsItCannotReadAsDependentsUnknown() throws Exception {
+        repoInfoFiles.put(FULL, writeInfo(FULL, List.of(FULL)));
+        repoInfoFiles.put("inc1", writeInfo("inc1", List.of(FULL, "inc1")));
+        repoInfoFiles.put("broken", writeInfo("broken", List.of(FULL, "broken")));
+        unreadableSnapshots.add("broken");
+        repoInfoFiles.put("running", writeInfo("running", List.of(FULL, "running")));
+        deletedSnapshots.add("running");
+
+        JSONObject details = showSnapshotDetails(FULL);
+
+        Assertions.assertEquals(List.of("inc1"), details.getJSONArray("dependents").toList());
+        JSONArray unknown = details.getJSONArray("dependents_unknown");
+        Assertions.assertEquals(2, unknown.length(), unknown.toString());
+        Assertions.assertEquals("broken", unknown.getJSONObject(0).getString("snapshot"));
+        Assertions.assertTrue(unknown.getJSONObject(0).getString("reason").contains("download failed"),
+                unknown.toString());
+        Assertions.assertEquals("running", unknown.getJSONObject(1).getString("snapshot"));
+        Assertions.assertTrue(unknown.getJSONObject(1).getString("reason").contains("no __info file"),
+                unknown.toString());
+    }
+
     private List<Object> dependents(String label) {
         return showSnapshotDetails(label).getJSONArray("dependents").toList();
     }
@@ -822,6 +857,47 @@ public class BackupJobIncrementalTest {
         Assertions.assertEquals(BackupJobState.UPLOAD_INFO, job.getState());
     }
 
+    // TC-320: p2 is unchanged, so its tablets reuse every base file; one of them is gone from FULL.
+    @Test
+    public void reusedFileMissingFromItsHolderCancelsTheBackupBeforeItsInfoIsUploaded() throws Exception {
+        BackupJob job = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        long tabletId = tablets(TBL2, P2).iterator().next();
+        String missingFile = dataFile(tabletId, MD5_A);
+        repoContent.remove(FULL, false, tabletId, missingFile);
+        runUntil(job, BackupJobState.SAVE_META);
+
+        job.run();
+
+        Assertions.assertEquals(BackupJobState.CANCELLED, job.getState());
+        Assertions.assertEquals(Status.ErrCode.NOT_FOUND, job.getStatus().getErrCode(), job.getStatus().toString());
+        Assertions.assertTrue(job.getStatus().getErrMsg().contains(FULL), job.getStatus().toString());
+        Assertions.assertTrue(job.getStatus().getErrMsg().contains(missingFile), job.getStatus().toString());
+        Assertions.assertEquals(List.of(), uploadedByFe);
+    }
+
+    // TC-321: the reused files are held by FULL (data) and BASE (headers).
+    @Test
+    public void reusedFilesAreCheckedWithOneListingPerHolder() throws Exception {
+        BackupJob job = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        runUntil(job, BackupJobState.SAVE_META);
+        repoContent.listedRoots.clear();
+
+        job.run();
+
+        Assertions.assertTrue(job.getStatus().ok(), job.getStatus().toString());
+        Assertions.assertEquals(BackupJobState.UPLOAD_INFO, job.getState());
+        List<String> listed = repoContent.listedRoots;
+        Assertions.assertEquals(2, listed.size(), listed.toString());
+        Assertions.assertTrue(listed.stream().anyMatch(root -> root.matches(".*/__ss_full/__ss_content/?")),
+                listed.toString());
+        Assertions.assertTrue(listed.stream().anyMatch(root -> root.matches(".*/__ss_base/__ss_content_inc/?")),
+                listed.toString());
+    }
+
     private static final Function<Long, List<String>> DEFAULT_LOCAL_FILES = id -> List.of(id + "_0.dat", id + ".hdr");
     private static final Function<Long, List<String>> DEFAULT_REPORTED_FILES =
             id -> List.of(dataFile(id, MD5_A), headerFile(id, MD5_C));
@@ -857,8 +933,10 @@ public class BackupJobIncrementalTest {
     }
 
     // As the next incremental reads this snapshot from the repository.
-    private static IncrementalBase baseFromWrittenFiles(BackupJob job) throws IOException {
-        return IncrementalBase.of(BackupJobInfo.fromFile(job.getLocalJobInfoFilePath()),
+    private IncrementalBase baseFromWrittenFiles(BackupJob job) throws IOException {
+        BackupJobInfo info = BackupJobInfo.fromFile(job.getLocalJobInfoFilePath());
+        repoContent.addManifestFiles(info);
+        return IncrementalBase.of(info,
                 BackupMeta.fromFile(job.getLocalMetaInfoFilePath(), FeConstants.STARROCKS_META_VERSION));
     }
 
@@ -963,6 +1041,7 @@ public class BackupJobIncrementalTest {
         info.snapshotFormatVersion = BackupJobInfo.SNAPSHOT_FORMAT_VERSION;
         forEachTablet(info, tablet -> tablet.files.addAll(baseManifest(tablet.id)));
         changeInfo.accept(info);
+        repoContent.addManifestFiles(info);
         return IncrementalBase.of(info, meta);
     }
 
