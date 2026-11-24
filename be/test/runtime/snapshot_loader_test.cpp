@@ -19,8 +19,12 @@
 
 #include <filesystem>
 
+#include "fs/fs_util.h"
 #include "runtime/exec_env.h"
+#include "storage/snapshot_manager.h"
+#include "storage/tablet_updates_test.h"
 #include "util/cpu_info.h"
+#include "util/defer_op.h"
 
 #define private public // hack complier
 #define protected public
@@ -108,6 +112,41 @@ TEST_F(SnapshotLoaderTest, NormalCase) {
     st = loader._get_tablet_id_from_remote_path("/__tbl_10004/__part_10003/__idx_10004/__10005", &tablet_id);
     ASSERT_TRUE(st.ok());
     ASSERT_EQ(10005, tablet_id);
+}
+
+class SnapshotLoaderPrimaryKeyTest : public TabletUpdatesTest {};
+
+// TC-314: a new FE leader resends every move of a restore in COMMITTING, also to replicas that already moved,
+// so moving the same snapshot into a primary key tablet a second time must succeed and give the same data.
+TEST_F(SnapshotLoaderPrimaryKeyTest, move_of_a_restore_can_be_resent) {
+    srand(GetCurrentTimeMicros());
+    auto tablet = create_tablet(rand(), rand());
+    DeferOp defer([&]() {
+        (void)StorageEngine::instance()->tablet_manager()->drop_tablet(tablet->tablet_id());
+        (void)fs::remove_all(tablet->schema_hash_path());
+    });
+
+    std::vector<int64_t> snapshot_keys{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    ASSERT_TRUE(tablet->rowset_commit(2, create_rowset(tablet, snapshot_keys)).ok());
+    auto snapshot_dir = SnapshotManager::instance()->snapshot_full(tablet, 2, 3600);
+    ASSERT_TRUE(snapshot_dir.ok()) << snapshot_dir.status();
+    DeferOp defer_snapshot([&]() { (void)fs::remove_all(*snapshot_dir); });
+    auto snapshot_path = SnapshotManager::instance()->get_schema_hash_full_path(tablet, *snapshot_dir);
+
+    std::vector<int64_t> later_keys{10, 11, 12, 13, 14};
+    ASSERT_TRUE(tablet->rowset_commit(3, create_rowset(tablet, later_keys)).ok());
+    std::vector<RowsetSharedPtr> applied;
+    ASSERT_TRUE(tablet->updates()->get_applied_rowsets(3, &applied).ok());
+    ASSERT_EQ(15, tablet->updates()->num_rows());
+
+    SnapshotLoader loader(ExecEnv::GetInstance(), 1, tablet->tablet_id());
+    ASSERT_TRUE(loader.primary_key_move(snapshot_path, tablet, true).ok());
+    EXPECT_EQ(10, tablet->updates()->num_rows());
+    EXPECT_TRUE(fs::path_exist(snapshot_path));
+
+    Status resent = loader.primary_key_move(snapshot_path, tablet, true);
+    ASSERT_TRUE(resent.ok()) << resent;
+    EXPECT_EQ(10, tablet->updates()->num_rows());
 }
 
 } // namespace starrocks

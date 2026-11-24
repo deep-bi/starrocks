@@ -565,9 +565,10 @@ Status SnapshotLoader::primary_key_move(const std::string& snapshot_path, const 
 
     RETURN_IF_ERROR(tablet->updates()->load_snapshot(snapshot_meta, true));
     tablet->updates()->remove_expired_versions(time(nullptr));
-    LOG(INFO) << "Loaded snapshot of tablet " << tablet->tablet_id() << ", removing directory " << snapshot_path;
-    auto st = fs::remove_all(snapshot_path);
-    LOG_IF(WARNING, !st.ok()) << "Fail to remove clone directory " << snapshot_path << ": " << st;
+    // The snapshot dir stays, as in move(): a new FE leader resends every move of a restore in COMMITTING, also
+    // to replicas that already moved, and the restore job releases the snapshot when it finishes (or snapshot GC
+    // sweeps it).
+    LOG(INFO) << "Loaded snapshot of tablet " << tablet->tablet_id() << " from " << snapshot_path;
     return Status::OK();
 }
 
