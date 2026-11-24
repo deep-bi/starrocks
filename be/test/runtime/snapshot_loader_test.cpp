@@ -17,7 +17,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <future>
 
 #include "fs/fs_util.h"
 #include "runtime/exec_env.h"
@@ -116,6 +119,37 @@ TEST_F(SnapshotLoaderTest, NormalCase) {
 
 class SnapshotLoaderPrimaryKeyTest : public TabletUpdatesTest {};
 
+// The first column of every row the tablet serves at the version, sorted; empty on a read error.
+static std::vector<int64_t> read_keys(const TabletSharedPtr& tablet, int64_t version) {
+    Schema schema = ChunkHelper::convert_schema(tablet->thread_safe_get_tablet_schema());
+    TabletReader reader(tablet, Version(0, version), schema);
+    std::vector<ChunkIteratorPtr> seg_iters;
+    if (!reader.prepare().ok() || !reader.get_segment_iterators(TabletReaderParams(), &seg_iters).ok()) {
+        return {};
+    }
+    std::vector<int64_t> keys;
+    if (seg_iters.empty()) {
+        return keys;
+    }
+    auto iter = new_union_iterator(seg_iters);
+    auto chunk = ChunkHelper::new_chunk(iter->schema(), 100);
+    while (true) {
+        auto st = iter->get_next(chunk.get());
+        if (st.is_end_of_file()) {
+            break;
+        }
+        if (!st.ok()) {
+            return {};
+        }
+        for (size_t i = 0; i < chunk->num_rows(); i++) {
+            keys.push_back(chunk->get_column_by_index(0)->get(i).get_int64());
+        }
+        chunk->reset();
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
 // TC-314: a new FE leader resends every move of a restore in COMMITTING, also to replicas that already moved,
 // so moving the same snapshot into a primary key tablet a second time must succeed and give the same data.
 TEST_F(SnapshotLoaderPrimaryKeyTest, move_of_a_restore_can_be_resent) {
@@ -142,11 +176,84 @@ TEST_F(SnapshotLoaderPrimaryKeyTest, move_of_a_restore_can_be_resent) {
     SnapshotLoader loader(ExecEnv::GetInstance(), 1, tablet->tablet_id());
     ASSERT_TRUE(loader.primary_key_move(snapshot_path, tablet, true).ok());
     EXPECT_EQ(10, tablet->updates()->num_rows());
+    // TC-315
+    EXPECT_EQ(snapshot_keys, read_keys(tablet, 2));
     EXPECT_TRUE(fs::path_exist(snapshot_path));
 
     Status resent = loader.primary_key_move(snapshot_path, tablet, true);
     ASSERT_TRUE(resent.ok()) << resent;
     EXPECT_EQ(10, tablet->updates()->num_rows());
+    EXPECT_EQ(snapshot_keys, read_keys(tablet, 2));
+}
+
+// TC-317: an old leader's move and a new leader's resend can reach the BE together.
+TEST_F(SnapshotLoaderPrimaryKeyTest, moves_of_one_tablet_run_one_at_a_time) {
+    srand(GetCurrentTimeMicros());
+    auto tablet = create_tablet(rand(), rand());
+    DeferOp defer([&]() {
+        (void)StorageEngine::instance()->tablet_manager()->drop_tablet(tablet->tablet_id());
+        (void)fs::remove_all(tablet->schema_hash_path());
+    });
+    std::vector<int64_t> keys{0, 1, 2};
+    ASSERT_TRUE(tablet->rowset_commit(2, create_rowset(tablet, keys)).ok());
+    auto snapshot_dir = SnapshotManager::instance()->snapshot_full(tablet, 2, 3600);
+    ASSERT_TRUE(snapshot_dir.ok()) << snapshot_dir.status();
+    DeferOp defer_snapshot([&]() { (void)fs::remove_all(*snapshot_dir); });
+    auto snapshot_path = SnapshotManager::instance()->get_schema_hash_full_path(tablet, *snapshot_dir);
+
+    SnapshotLoader loader(ExecEnv::GetInstance(), 1, tablet->tablet_id());
+    std::unique_lock held(SnapshotLoader::tablet_move_lock(tablet->tablet_id()));
+    auto moved = std::async(std::launch::async, [&]() { return loader.primary_key_move(snapshot_path, tablet, true); });
+    // A blocked move signals nothing, so a bounded wait is the only way to see it doesn't go ahead.
+    EXPECT_EQ(std::future_status::timeout, moved.wait_for(std::chrono::milliseconds(500)));
+    held.unlock();
+    Status st = moved.get();
+    ASSERT_TRUE(st.ok()) << st;
+}
+
+// TC-318: snapshot GC removed the restore's snapshot dir before the move ran.
+TEST_F(SnapshotLoaderPrimaryKeyTest, move_of_a_swept_snapshot_is_not_found) {
+    srand(GetCurrentTimeMicros());
+    auto tablet = create_tablet(rand(), rand());
+    DeferOp defer([&]() {
+        (void)StorageEngine::instance()->tablet_manager()->drop_tablet(tablet->tablet_id());
+        (void)fs::remove_all(tablet->schema_hash_path());
+    });
+    std::vector<int64_t> keys{0, 1, 2};
+    ASSERT_TRUE(tablet->rowset_commit(2, create_rowset(tablet, keys)).ok());
+    std::string swept = "/nonexistent_snapshot/" + std::to_string(tablet->tablet_id()) + "/" +
+                        std::to_string(tablet->schema_hash());
+
+    SnapshotLoader loader(ExecEnv::GetInstance(), 1, tablet->tablet_id());
+    Status pk_move = loader.primary_key_move(swept, tablet, true);
+    EXPECT_TRUE(pk_move.is_not_found()) << pk_move;
+    Status move = loader.move(swept, tablet, true);
+    EXPECT_TRUE(move.is_not_found()) << move;
+    EXPECT_EQ(keys, read_keys(tablet, 2));
+}
+
+// TC-316: a GIN index is a directory (<rowset>_<segment>_<index>.ivt). Renaming it out of the snapshot made a
+// resent move lose the index.
+TEST_F(SnapshotLoaderTest, linking_a_directory_entry_keeps_the_snapshot_intact) {
+    std::filesystem::path root = "./ss_link_test";
+    std::filesystem::remove_all(root);
+    DeferOp defer([&]() { std::filesystem::remove_all(root); });
+    std::filesystem::path src = root / "snapshot" / "1_0_1.ivt";
+    std::filesystem::create_directories(src / "nested");
+    for (const auto& file : {src / "segments_1", src / "nested" / "_0.cfs"}) {
+        std::ofstream(file) << "data";
+    }
+
+    SnapshotLoader loader(_exec_env, 1L, 2L);
+    for (const auto& dest : {root / "tablet1", root / "tablet2"}) {
+        std::filesystem::create_directories(dest);
+        Status st = loader._link_file_or_dir(src.string(), (dest / "1_0_1.ivt").string());
+        ASSERT_TRUE(st.ok()) << st;
+        EXPECT_TRUE(std::filesystem::equivalent(src / "segments_1", dest / "1_0_1.ivt" / "segments_1"));
+        EXPECT_TRUE(std::filesystem::equivalent(src / "nested" / "_0.cfs", dest / "1_0_1.ivt" / "nested" / "_0.cfs"));
+    }
+    EXPECT_TRUE(std::filesystem::exists(src / "segments_1"));
+    EXPECT_TRUE(std::filesystem::exists(src / "nested" / "_0.cfs"));
 }
 
 } // namespace starrocks
