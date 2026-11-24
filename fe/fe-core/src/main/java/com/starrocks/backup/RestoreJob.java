@@ -112,6 +112,7 @@ import com.starrocks.task.AgentTaskQueue;
 import com.starrocks.task.CreateReplicaTask;
 import com.starrocks.task.DirMoveTask;
 import com.starrocks.task.DownloadTask;
+import com.starrocks.task.DropReplicaTask;
 import com.starrocks.task.ReleaseSnapshotTask;
 import com.starrocks.task.SnapshotTask;
 import com.starrocks.thrift.TFinishTaskRequest;
@@ -201,6 +202,12 @@ public class RestoreJob extends AbstractJob {
     // tablet id->(be id -> snapshot info)
     @SerializedName(value = "snapshotInfos")
     protected com.google.common.collect.Table<Long, Long, SnapshotInfo> snapshotInfos = HashBasedTable.create();
+
+    // tablet id -> backend ids whose MOVE found the snapshot dir gone (BE snapshot GC sweeps it after the job's
+    // timeout, and COMMITTING doesn't time out). Those replicas are dropped when the job finishes, so the tablet
+    // scheduler clones them from a replica that moved. Logged with the finished job for replay.
+    @SerializedName(value = "lostReplicas")
+    private Map<Long, Set<Long>> lostReplicas = Maps.newHashMap();
 
     @SerializedName(value = "colocatePersistInfos")
     private List<ColocatePersistInfo> colocatePersistInfos = Lists.newArrayList();
@@ -311,6 +318,12 @@ public class RestoreJob extends AbstractJob {
     }
 
     public synchronized boolean finishDirMoveTask(DirMoveTask task, TFinishTaskRequest request) {
+        if (request.getTask_status().getStatus_code() == TStatusCode.NOT_FOUND
+                && state == RestoreJobState.COMMITTING && task.getJobId() == jobId
+                && unfinishedSignatureToId.containsKey(task.getSignature())) {
+            giveUpReplicaWithoutSnapshot(task, request);
+            return true;
+        }
         if (checkTaskStatus(task, task.getJobId(), request)) {
             return false;
         }
@@ -324,6 +337,37 @@ public class RestoreJob extends AbstractJob {
 
         taskErrMsg.remove(task.getSignature());
         return true;
+    }
+
+    private void giveUpReplicaWithoutSnapshot(DirMoveTask task, TFinishTaskRequest request) {
+        long tabletId = task.getTabletId();
+        unfinishedSignatureToId.remove(task.getSignature());
+        taskProgress.remove(task.getSignature());
+        lostReplicas.computeIfAbsent(tabletId, k -> Sets.newHashSet()).add(task.getBackendId());
+        String reason = Joiner.on(",").join(request.getTask_status().getError_msgs());
+        if (tabletsWithoutReplicaToHoldTheData().contains(tabletId)) {
+            taskErrMsg.put(task.getSignature(), "tablet " + tabletId + " has no replica left that can take the "
+                    + "restored data: the snapshot dirs are gone (" + reason + ")");
+        } else {
+            taskErrMsg.remove(task.getSignature());
+        }
+        LOG.warn("replica of tablet {} on backend {} will be cloned instead of moved: {}. {}",
+                tabletId, task.getBackendId(), reason, this);
+    }
+
+    // Tablets whose every replica either lost its snapshot dir or is on a backend dropped from the cluster.
+    private Set<Long> tabletsWithoutReplicaToHoldTheData() {
+        SystemInfoService clusterInfo = globalStateMgr.getNodeMgr().getClusterInfo();
+        Set<Long> tablets = Sets.newHashSet();
+        for (long tabletId : lostReplicas.keySet()) {
+            boolean anyLeft = snapshotInfos.row(tabletId).keySet().stream()
+                    .anyMatch(backendId -> !lostReplicas.get(tabletId).contains(backendId)
+                            && clusterInfo.getBackend(backendId) != null);
+            if (!anyLeft) {
+                tablets.add(tabletId);
+            }
+        }
+        return tablets;
     }
 
     private boolean checkTaskStatus(AgentTask task, long jobId, TFinishTaskRequest request) {
@@ -1801,6 +1845,7 @@ public class RestoreJob extends AbstractJob {
         taskProgress.clear();
         taskErrMsg.clear();
         skipRestoreRemoteTableIds.clear();
+        lostReplicas.clear();
 
         prepareAndSendDirMoveTasks();
 
@@ -1834,6 +1879,11 @@ public class RestoreJob extends AbstractJob {
     protected void waitingAllTabletsCommitted() {
         skipMovesNoLongerNeeded();
         if (unfinishedSignatureToId.isEmpty()) {
+            Set<Long> stuck = tabletsWithoutReplicaToHoldTheData();
+            if (!stuck.isEmpty()) {
+                LOG.warn("can't finish: no replica of tablets {} can take the restored data. {}", stuck, this);
+                return;
+            }
             LOG.info("finished to commit all tablet. {}", this);
             Status st = allTabletCommitted(false /* not replay */);
             if (!st.ok()) {
@@ -1952,6 +2002,7 @@ public class RestoreJob extends AbstractJob {
                             partId, tblId, entry.getValue());
                 }
             }
+            dropLostReplicasFromTablets(db);
         } finally {
             locker.unLockDatabase(db.getId(), LockType.WRITE);
         }
@@ -1969,6 +2020,7 @@ public class RestoreJob extends AbstractJob {
             state = RestoreJobState.FINISHED;
 
             globalStateMgr.getEditLog().logRestoreJob(this);
+            dropLostReplicasOnBackends();
 
             // WRITE (not READ): the post-restore actions below structurally mutate metadata in this db --
             // doAfterRestore rewrites MV baseTableInfos/version maps and the failure branch calls
@@ -2053,13 +2105,52 @@ public class RestoreJob extends AbstractJob {
 
     protected void updateTablets(MaterializedIndex idx, PhysicalPartition part) {
         for (Tablet tablet : idx.getTablets()) {
+            Set<Long> lostBackends = lostReplicas.getOrDefault(tablet.getId(), Set.of());
             for (Replica replica : ((LocalTablet) tablet).getImmutableReplicas()) {
+                if (lostBackends.contains(replica.getBackendId())) {
+                    continue;
+                }
                 // force update all info for all replica
                 replica.updateForRestore(part.getVisibleVersion(),
                         replica.getDataSize(), replica.getRowCount());
                 replica.setLastReportVersion(part.getVisibleVersion());
             }
         }
+    }
+
+    // A replica that couldn't move still holds the pre-restore data, or nothing in a table the restore created. Kept,
+    // it would look current whenever its version is not below the restored one, and an incremental clone could lay
+    // restored rowsets on its old ones. Dropped, the tablet scheduler clones a whole new replica.
+    // The lost tablets are found by walking the database: what the job persisted to locate them (restored tables,
+    // snapshot infos) is cleared before the finished job is logged, and a replay must drop the same replicas.
+    private void dropLostReplicasFromTablets(Database db) {
+        if (lostReplicas.isEmpty()) {
+            return;
+        }
+        for (Table table : db.getTables()) {
+            if (!table.isOlapTableOrMaterializedView()) {
+                continue;
+            }
+            for (PhysicalPartition partition : ((OlapTable) table).getAllPhysicalPartitions()) {
+                for (MaterializedIndex index : partition.getAllMaterializedIndices(IndexExtState.ALL)) {
+                    for (Tablet tablet : index.getTablets()) {
+                        lostReplicas.getOrDefault(tablet.getId(), Set.of())
+                                .forEach(((LocalTablet) tablet)::deleteReplicaByBackendId);
+                    }
+                }
+            }
+        }
+    }
+
+    private void dropLostReplicasOnBackends() {
+        if (lostReplicas.isEmpty()) {
+            return;
+        }
+        AgentBatchTask dropTasks = new AgentBatchTask();
+        lostReplicas.forEach((tabletId, backendIds) -> backendIds.forEach(backendId ->
+                dropTasks.addTask(new DropReplicaTask(backendId, tabletId, -1, true))));
+        AgentTaskExecutor.submit(dropTasks);
+        LOG.info("sent {} drop tasks for the replicas that could not move. {}", dropTasks.getTaskNum(), this);
     }
 
     protected void releaseSnapshots() {

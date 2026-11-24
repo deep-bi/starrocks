@@ -50,6 +50,7 @@ import com.starrocks.catalog.Database;
 import com.starrocks.catalog.FakeEditLog;
 import com.starrocks.catalog.Function;
 import com.starrocks.catalog.FunctionName;
+import com.starrocks.catalog.LocalTablet;
 import com.starrocks.catalog.MaterializedIndex;
 import com.starrocks.catalog.MaterializedIndex.IndexExtState;
 import com.starrocks.catalog.MaterializedView;
@@ -58,6 +59,7 @@ import com.starrocks.catalog.OlapTable;
 import com.starrocks.catalog.OlapTable.OlapTableState;
 import com.starrocks.catalog.Partition;
 import com.starrocks.catalog.PhysicalPartition;
+import com.starrocks.catalog.Replica;
 import com.starrocks.catalog.Table;
 import com.starrocks.catalog.Tablet;
 import com.starrocks.catalog.View;
@@ -69,6 +71,7 @@ import com.starrocks.common.util.concurrent.lock.Locker;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.persist.EditLog;
 import com.starrocks.persist.WALApplier;
+import com.starrocks.persist.gson.GsonUtils;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.LocalMetastore;
 import com.starrocks.server.NodeMgr;
@@ -78,8 +81,10 @@ import com.starrocks.system.Backend;
 import com.starrocks.system.SystemInfoService;
 import com.starrocks.task.AgentBatchTask;
 import com.starrocks.task.AgentTask;
+import com.starrocks.task.AgentTaskExecutor;
 import com.starrocks.task.AgentTaskQueue;
 import com.starrocks.task.DirMoveTask;
+import com.starrocks.task.DropReplicaTask;
 import com.starrocks.task.SnapshotTask;
 import com.starrocks.thrift.TBackend;
 import com.starrocks.thrift.TFinishTaskRequest;
@@ -1342,6 +1347,119 @@ public class RestoreJobTest {
         Assertions.assertEquals(Status.OK, job.getStatus());
         Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
         Assertions.assertEquals(0, queued(tasks));
+    }
+
+    // TC-326, amended by TC-341: test_tbl's tablet 0 is moved by BACKEND1 and BACKEND2; BACKEND2's snapshot dir was
+    // swept. The restore lowers the version, so BACKEND2's pre-restore replica would look current if it stayed.
+    @Test
+    public void testReplicaWhoseSnapshotIsGoneIsDroppedAndTheJobFinishes() throws Exception {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        long restoredVersion = 10;
+        com.google.common.collect.Table<Long, Long, Long> restoredVersionInfo =
+                Deencapsulation.getField(job, "restoredVersionInfo");
+        restoredVersionInfo.put(TBL_TARGET[0], TBL_TARGET[1], restoredVersion);
+        Replica lostReplica = replicaOf(CatalogMocker.BACKEND2_ID);
+        lostReplica.updateForRestore(20, 0, 0);
+        List<AgentTask> submitted = captureSubmittedTasks();
+
+        finishMoveTask(tasks.get(0));
+        failMoveTask(tasks.get(1), TStatusCode.NOT_FOUND);
+        job.run();
+
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+        Assertions.assertEquals(restoredVersion, replicaOf(CatalogMocker.BACKEND1_ID).getVersion());
+        Assertions.assertNull(replicaOf(CatalogMocker.BACKEND2_ID));
+        List<DropReplicaTask> drops = submitted.stream().filter(task -> task instanceof DropReplicaTask)
+                .map(task -> (DropReplicaTask) task).collect(Collectors.toList());
+        Assertions.assertEquals(1, drops.size(), submitted.toString());
+        Assertions.assertEquals(CatalogMocker.BACKEND2_ID, drops.get(0).getBackendId());
+        Assertions.assertEquals(TBL_TARGET[3], drops.get(0).getTabletId());
+        Assertions.assertTrue(drops.get(0).toThrift().isForce());
+
+        RestoreJob replayed = GsonUtils.GSON.fromJson(GsonUtils.GSON.toJson(job), RestoreJob.class);
+        replayed.setGlobalStateMgr(globalStateMgr);
+        tabletOf().addReplica(lostReplica);
+        replicaOf(CatalogMocker.BACKEND1_ID).updateForRestore(20, 0, 0);
+        submitted.clear();
+        replayed.replayRun();
+        Assertions.assertEquals(restoredVersion, replicaOf(CatalogMocker.BACKEND1_ID).getVersion());
+        Assertions.assertNull(replicaOf(CatalogMocker.BACKEND2_ID));
+        Assertions.assertTrue(submitted.stream().noneMatch(task -> task instanceof DropReplicaTask),
+                submitted.toString());
+    }
+
+    // TC-355: test_tbl2 is created by the restore, so its partitions take no part in restoredVersionInfo; its lost
+    // replica must still leave the tablet, or the FE keeps a replica its BE was told to drop.
+    @Test
+    public void testLostReplicaOfATableTheRestoreCreatesIsDroppedFromTheTabletToo() {
+        List<DirMoveTask> tasks = restoreJobMovingInto(RestoreJobState.COMMITTING, 100000,
+                Set.of(CatalogMocker.TEST_TBL2_ID), Set.of(), TBL2_TARGET, TBL2_TARGET);
+        List<AgentTask> submitted = captureSubmittedTasks();
+
+        finishMoveTask(tasks.get(0));
+        failMoveTask(tasks.get(1), TStatusCode.NOT_FOUND);
+        job.run();
+
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState(), job.getStatus().toString());
+        Assertions.assertTrue(submitted.stream().anyMatch(task -> task instanceof DropReplicaTask
+                && task.getBackendId() == CatalogMocker.BACKEND2_ID), submitted.toString());
+        Assertions.assertNull(replicaOf(TBL2_TARGET, CatalogMocker.BACKEND2_ID));
+        Assertions.assertNotNull(replicaOf(TBL2_TARGET, CatalogMocker.BACKEND1_ID));
+    }
+
+    private Replica replicaOf(long[] target, long backendId) {
+        OlapTable table = (OlapTable) db.getTable(target[0]);
+        LocalTablet tablet = (LocalTablet) table.getPhysicalPartition(target[1]).getIndex(target[2])
+                .getTablet(target[3]);
+        return tablet.getReplicaByBackendId(backendId);
+    }
+
+    // TC-327
+    @Test
+    public void testTabletWithEverySnapshotGoneKeepsTheJobCommitting() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        tasks.forEach(task -> failMoveTask(task, TStatusCode.NOT_FOUND));
+
+        job.run();
+
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        Map<Long, String> taskErrMsg = Deencapsulation.getField(job, "taskErrMsg");
+        Assertions.assertTrue(taskErrMsg.values().stream()
+                .anyMatch(msg -> msg.contains(String.valueOf(CatalogMocker.TEST_TABLET0_ID))), taskErrMsg.toString());
+        Assertions.assertFalse(job.cancel().ok());
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+    }
+
+    private Replica replicaOf(long backendId) {
+        return tabletOf().getReplicaByBackendId(backendId);
+    }
+
+    private LocalTablet tabletOf() {
+        OlapTable table = (OlapTable) db.getTable(TBL_TARGET[0]);
+        return (LocalTablet) table.getPhysicalPartition(TBL_TARGET[1]).getIndex(TBL_TARGET[2])
+                .getTablet(TBL_TARGET[3]);
+    }
+
+    private static List<AgentTask> captureSubmittedTasks() {
+        List<AgentTask> submitted = Lists.newArrayList();
+        new MockUp<AgentTaskExecutor>() {
+            @Mock
+            public void submit(AgentBatchTask task) {
+                submitted.addAll(task.getAllTasks());
+            }
+        };
+        return submitted;
+    }
+
+    private void failMoveTask(DirMoveTask task, TStatusCode code) {
+        TStatus status = new TStatus(code);
+        status.setError_msgs(Lists.newArrayList("snapshot path does not exist: /path/to/snapshot"));
+        TFinishTaskRequest request = new TFinishTaskRequest(new TBackend("", 0, 1), TTaskType.MOVE,
+                task.getSignature(), status);
+        job.finishDirMoveTask(task, request);
+        AgentTaskQueue.removeTask(task.getBackendId(), TTaskType.MOVE, task.getSignature());
     }
 
     @Test
