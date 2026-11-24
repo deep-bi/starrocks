@@ -27,6 +27,17 @@ import java.util.List;
 
 public class DropSnapshotParserTest {
 
+    // TC-332
+    @Test
+    public void testParseForce() {
+        DropSnapshotStmt forced = (DropSnapshotStmt) SqlParser.parse(
+                "DROP SNAPSHOT ON repo WHERE SNAPSHOT = 'backup1' FORCE", 0).get(0);
+        Assertions.assertTrue(forced.isForce());
+        DropSnapshotStmt plain = (DropSnapshotStmt) SqlParser.parse(
+                "DROP SNAPSHOT ON repo WHERE SNAPSHOT = 'backup1'", 0).get(0);
+        Assertions.assertFalse(plain.isForce());
+    }
+
     @Test
     public void testParseBasicDropSnapshot() {
         String sql = "DROP SNAPSHOT ON repo WHERE SNAPSHOT = 'backup1'";

@@ -669,6 +669,9 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
         tryLock();
         try {
             Status status;
+            if (!stmt.isForce()) {
+                checkNothingKeptDependsOn(repository, stmt);
+            }
 
             if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
                 // Drop specific snapshot
@@ -714,6 +717,47 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             }
         } finally {
             seqlock.unlock();
+        }
+    }
+
+    // An incremental snapshot's manifests point at files held by its base and the snapshots before it, so
+    // dropping one of those leaves the incremental unrestorable. A snapshot whose __info can't be read may be
+    // such an incremental too.
+    private void checkNothingKeptDependsOn(Repository repository, DropSnapshotStmt stmt) throws DdlException {
+        Set<String> targets = Sets.newTreeSet();
+        if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
+            targets.add(stmt.getSnapshotName());
+        } else if (!stmt.getSnapshotNames().isEmpty()) {
+            targets.addAll(stmt.getSnapshotNames());
+        } else if (!Strings.isNullOrEmpty(stmt.getTimestamp()) && !Strings.isNullOrEmpty(stmt.getTimestampOperator())) {
+            List<String> matches = Lists.newArrayList();
+            Status st = repository.findSnapshotsByTimestamp(stmt.getTimestampOperator(), stmt.getTimestamp(), matches);
+            if (!st.ok()) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                        "Failed to drop snapshots with timestamp filter: " + st.getErrMsg());
+            }
+            targets.addAll(matches);
+        }
+        if (targets.isEmpty()) {
+            return;
+        }
+
+        Map<String, String> unknown = Maps.newTreeMap();
+        Map<String, List<String>> dependents = repository.getDependentsOutside(targets, unknown);
+        if (!dependents.isEmpty()) {
+            String list = dependents.entrySet().stream()
+                    .map(entry -> "'" + entry.getKey() + "' is needed by " + String.join(", ", entry.getValue()))
+                    .collect(Collectors.joining("; "));
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Can not drop snapshots other snapshots "
+                    + "depend on: " + list + ". Drop those too, or add FORCE to drop anyway and leave them "
+                    + "unrestorable");
+        }
+        if (!unknown.isEmpty()) {
+            String list = unknown.entrySet().stream()
+                    .map(entry -> "'" + entry.getKey() + "' (" + entry.getValue() + ")")
+                    .collect(Collectors.joining(", "));
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Can not tell whether these snapshots "
+                    + "depend on the ones to drop: " + list + ". Add FORCE to drop anyway");
         }
     }
 

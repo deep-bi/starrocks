@@ -4313,7 +4313,9 @@ public class AstBuilder extends com.starrocks.sql.parser.StarRocksBaseVisitor<Pa
 
         String repoName = ((Identifier) visit(context.repoName)).getValue();
 
-        return new DropSnapshotStmt(repoName, where, createPos(context));
+        DropSnapshotStmt stmt = new DropSnapshotStmt(repoName, where, createPos(context));
+        stmt.setForce(context.FORCE() != null);
+        return stmt;
     }
 
     // ----------------------------------------------- Repository Statement --------------------------------------------

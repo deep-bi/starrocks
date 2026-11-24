@@ -2052,7 +2052,7 @@ showSnapshotStatement
 
 dropSnapshotStatement
     : DROP SNAPSHOT ON repoName=identifier
-    WHERE expression
+    WHERE expression FORCE?
     ;
 
 createRepositoryStatement

@@ -27,6 +27,8 @@ public class DropSnapshotStmt extends DdlStmt {
     private String timestampOperator; // "<=", ">="
     private String timestamp;
     private List<String> snapshotNames;
+    // drops even snapshots other snapshots depend on
+    private boolean force;
 
     public DropSnapshotStmt(String repoName, Expr where) {
         this(repoName, where, NodePosition.ZERO);
@@ -41,6 +43,14 @@ public class DropSnapshotStmt extends DdlStmt {
 
     public String getRepoName() {
         return repoName;
+    }
+
+    public boolean isForce() {
+        return force;
+    }
+
+    public void setForce(boolean force) {
+        this.force = force;
     }
 
     public Expr getWhere() {

@@ -43,6 +43,10 @@ public class BackupHandlerDropSnapshotTest {
     private final List<String> deletedSnapshots = new ArrayList<>();
     private final List<String> timestampCalls = new ArrayList<>();
     private Status timestampStatus = Status.OK;
+    // what the repository reports: snapshots kept outside the drop that depend on a target, and those it can't read
+    private final Map<String, List<String>> dependentsOutside = new HashMap<>();
+    private final Map<String, String> unreadable = new HashMap<>();
+    private final List<String> timestampMatches = new ArrayList<>();
 
     private BackupHandler handler;
 
@@ -72,6 +76,24 @@ public class BackupHandlerDropSnapshotTest {
                 timestampCalls.add(operator + " " + timestamp);
                 return timestampStatus;
             }
+
+            @Mock
+            public Status findSnapshotsByTimestamp(String operator, String timestamp, List<String> matches) {
+                matches.addAll(timestampMatches);
+                return Status.OK;
+            }
+
+            @Mock
+            public Map<String, List<String>> getDependentsOutside(Set<String> targets, Map<String, String> unknown) {
+                unknown.putAll(unreadable);
+                Map<String, List<String>> result = new HashMap<>();
+                dependentsOutside.forEach((target, dependents) -> {
+                    if (targets.contains(target)) {
+                        result.put(target, dependents);
+                    }
+                });
+                return result;
+            }
         };
 
         handler = new BackupHandler();
@@ -85,6 +107,64 @@ public class BackupHandlerDropSnapshotTest {
         Field field = BackupHandler.class.getDeclaredField("seqlock");
         field.setAccessible(true);
         return ((ReentrantLock) field.get(handler)).isLocked();
+    }
+
+    // TC-328
+    @Test
+    public void testDropOfASnapshotOthersDependOnIsRefused() throws Exception {
+        dependentsOutside.put("full", List.of("inc1", "inc2"));
+
+        DropSnapshotStmt byName = stmt(REPO);
+        byName.setSnapshotName("full");
+        assertRefused(byName, "full", "inc1, inc2");
+
+        DropSnapshotStmt byList = stmt(REPO);
+        byList.addSnapshotName("other");
+        byList.addSnapshotName("full");
+        assertRefused(byList, "full", "inc1, inc2");
+
+        timestampMatches.add("full");
+        DropSnapshotStmt byTimestamp = stmt(REPO);
+        byTimestamp.setTimestampOperator("<=");
+        byTimestamp.setTimestamp("2026-01-01-00-00-00");
+        assertRefused(byTimestamp, "full", "inc1, inc2");
+        Assertions.assertTrue(timestampCalls.isEmpty());
+    }
+
+    // TC-329
+    @Test
+    public void testForceDropsASnapshotOthersDependOn() throws Exception {
+        dependentsOutside.put("full", List.of("inc1"));
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("full");
+        stmt.setForce(true);
+
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("full"), deletedSnapshots);
+    }
+
+    // TC-331
+    @Test
+    public void testDropIsRefusedWhileAnotherSnapshotCantBeRead() throws Exception {
+        unreadable.put("broken", "download failed");
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("full");
+        assertRefused(stmt, "broken", "download failed");
+
+        stmt.setForce(true);
+        handler.dropSnapshot(stmt);
+        Assertions.assertEquals(List.of("full"), deletedSnapshots);
+    }
+
+    private void assertRefused(DropSnapshotStmt stmt, String... expectedInMessage) throws Exception {
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        for (String expected : expectedInMessage) {
+            Assertions.assertTrue(e.getMessage().contains(expected), e.getMessage());
+        }
+        Assertions.assertTrue(e.getMessage().contains("FORCE"), e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty(), deletedSnapshots.toString());
+        Assertions.assertFalse(isSeqLockHeld());
     }
 
     @Test

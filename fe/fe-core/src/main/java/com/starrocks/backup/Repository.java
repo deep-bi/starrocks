@@ -440,7 +440,8 @@ public class Repository implements Writable, GsonPostProcessable {
     }
 
     // Delete snapshots based on timestamp filter
-    public Status deleteSnapshotsByTimestamp(String operator, String timestamp) {
+    // A snapshot matches when any of its versions does, so it is dropped whole.
+    public Status findSnapshotsByTimestamp(String operator, String timestamp, List<String> matches) {
         if (Strings.isNullOrEmpty(operator) || Strings.isNullOrEmpty(timestamp)) {
             return new Status(ErrCode.COMMON_ERROR, "Operator and timestamp cannot be empty");
         }
@@ -449,19 +450,12 @@ public class Repository implements Writable, GsonPostProcessable {
             return new Status(ErrCode.COMMON_ERROR, "Invalid operator: " + operator + ". Only <= and >= are supported");
         }
 
-        LOG.info("Deleting snapshots with timestamp {} {}", operator, timestamp);
-
-        // First, list all snapshots
         List<String> allSnapshots = Lists.newArrayList();
         Status st = listSnapshots(allSnapshots);
         if (!st.ok()) {
             return new Status(ErrCode.COMMON_ERROR, "Failed to list snapshots: " + st.getErrMsg());
         }
 
-        int deletedCount = 0;
-        int failedCount = 0;
-
-        // For each snapshot, check its timestamp and delete if it matches the criteria
         for (String snapshotName : allSnapshots) {
             try {
                 // Get snapshot info to extract timestamp
@@ -501,18 +495,34 @@ public class Repository implements Writable, GsonPostProcessable {
                 }
 
                 if (shouldDelete) {
-                    Status deleteStatus = deleteSnapshot(snapshotName);
-                    if (deleteStatus.ok()) {
-                        deletedCount++;
-                        LOG.info("Deleted snapshot '{}' based on timestamp filter", snapshotName);
-                    } else {
-                        failedCount++;
-                        LOG.error("Failed to delete snapshot '{}': {}", snapshotName, deleteStatus.getErrMsg());
-                    }
+                    matches.add(snapshotName);
                 }
             } catch (Exception e) {
+                return new Status(ErrCode.COMMON_ERROR,
+                        "Failed to read the timestamps of snapshot '" + snapshotName + "': " + e.getMessage());
+            }
+        }
+        return Status.OK;
+    }
+
+    public Status deleteSnapshotsByTimestamp(String operator, String timestamp) {
+        LOG.info("Deleting snapshots with timestamp {} {}", operator, timestamp);
+        List<String> matches = Lists.newArrayList();
+        Status st = findSnapshotsByTimestamp(operator, timestamp, matches);
+        if (!st.ok()) {
+            return st;
+        }
+
+        int deletedCount = 0;
+        int failedCount = 0;
+        for (String snapshotName : matches) {
+            Status deleteStatus = deleteSnapshot(snapshotName);
+            if (deleteStatus.ok()) {
+                deletedCount++;
+                LOG.info("Deleted snapshot '{}' based on timestamp filter", snapshotName);
+            } else {
                 failedCount++;
-                LOG.error("Error processing snapshot '{}': {}", snapshotName, e.getMessage());
+                LOG.error("Failed to delete snapshot '{}': {}", snapshotName, deleteStatus.getErrMsg());
             }
         }
 
@@ -621,14 +631,20 @@ public class Repository implements Writable, GsonPostProcessable {
     // __info in the repository, so only the detailed SHOW SNAPSHOT asks for it. A snapshot whose __info can't be
     // read (still running, or broken) goes to unknown with the reason: it may be a dependent.
     private List<String> getDependents(String label, Map<String, String> unknown) {
+        return getDependentsOutside(Set.of(label), unknown).getOrDefault(label, List.of());
+    }
+
+    // For each target, the snapshots outside the targets whose manifests name it as the holder of a file, sorted;
+    // targets nothing points into are left out. Reads every other snapshot's __info once.
+    public Map<String, List<String>> getDependentsOutside(Set<String> targets, Map<String, String> unknown) {
         List<String> snapshotNames = Lists.newArrayList();
         Status st = listSnapshots(snapshotNames);
         if (!st.ok()) {
             throw new SemanticException("Failed to list snapshot in repo: " + name + ", err: " + st.getErrMsg());
         }
-        List<String> dependents = Lists.newArrayList();
+        Map<String, List<String>> dependents = Maps.newTreeMap();
         for (String snapshotName : snapshotNames) {
-            if (snapshotName.equals(label)) {
+            if (targets.contains(snapshotName)) {
                 continue;
             }
             List<BackupJobInfo> infos = Lists.newArrayList();
@@ -637,14 +653,17 @@ public class Repository implements Writable, GsonPostProcessable {
                 unknown.put(snapshotName, infoStatus.getErrMsg());
                 continue;
             }
-            boolean pointsHere = infos.get(0).getManifests().values().stream()
+            Set<String> holders = infos.get(0).getManifests().values().stream()
                     .flatMap(List::stream)
-                    .anyMatch(entry -> entry.getHolder().equals(label));
-            if (pointsHere) {
-                dependents.add(snapshotName);
+                    .map(ManifestEntry::getHolder)
+                    .collect(Collectors.toSet());
+            for (String target : targets) {
+                if (holders.contains(target)) {
+                    dependents.computeIfAbsent(target, k -> Lists.newArrayList()).add(snapshotName);
+                }
             }
         }
-        Collections.sort(dependents);
+        dependents.values().forEach(Collections::sort);
         return dependents;
     }
 
