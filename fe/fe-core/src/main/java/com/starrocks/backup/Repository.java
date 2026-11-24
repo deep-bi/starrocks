@@ -625,19 +625,30 @@ public class Repository implements Writable, GsonPostProcessable {
             } else {
                 info.add(snapshotName);
 
-                List<String> tmp = Lists.newArrayList();
+                List<String> timestamps = Lists.newArrayList();
+                List<String> invalidFiles = Lists.newArrayList();
                 for (RemoteFile file : results) {
                     // __info_2018-04-18-20-11-00.Jdwnd9312sfdn1294343
                     Pair<String, String> pureFileName = decodeFileNameWithChecksum(file.getName());
                     if (pureFileName == null) {
                         // maybe: __info_2018-04-18-20-11-00.part
-                        tmp.add("Invalid: " + file.getName());
+                        invalidFiles.add("Invalid: " + file.getName());
                         continue;
                     }
-                    tmp.add(disjoinPrefix(PREFIX_JOB_INFO, pureFileName.first));
+                    timestamps.add(disjoinPrefix(PREFIX_JOB_INFO, pureFileName.first));
                 }
-                info.add(Joiner.on("\n").join(tmp));
-                info.add(tmp.isEmpty() ? "ERROR: no snapshot" : "OK");
+                // A __info that never got its checksum name (an upload cut off before the rename) means the
+                // backup didn't finish, so only a checksummed one makes the snapshot usable.
+                if (!timestamps.isEmpty()) {
+                    info.add(Joiner.on("\n").join(timestamps));
+                    info.add("OK");
+                } else if (!invalidFiles.isEmpty()) {
+                    info.add(Joiner.on("\n").join(invalidFiles));
+                    info.add("ERROR: incomplete snapshot, no valid info file");
+                } else {
+                    info.add("");
+                    info.add("ERROR: no snapshot");
+                }
             }
         } else {
             // get specified timestamp

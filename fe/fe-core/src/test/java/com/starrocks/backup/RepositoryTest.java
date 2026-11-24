@@ -316,4 +316,51 @@ public class RepositoryTest {
             Assertions.fail();
         }
     }
+
+    private List<String> snapshotInfoWithInfoFiles(String... infoFileNames) {
+        new Expectations() {
+            {
+                storage.list(anyString, (List<RemoteFile>) any);
+                minTimes = 0;
+                result = new Delegate() {
+                    public Status list(String remotePath, List<RemoteFile> result) {
+                        for (String fileName : infoFileNames) {
+                            result.add(new RemoteFile(fileName, true, 100));
+                        }
+                        return Status.OK;
+                    }
+                };
+            }
+        };
+        repo = new Repository(10000, "repo", false, location, storage);
+        List<List<String>> infos = repo.getSnapshotInfos("snap1", null, null);
+        Assertions.assertEquals(1, infos.size());
+        return infos.get(0);
+    }
+
+    // TC-303
+    @Test
+    public void testSnapshotWithOnlyTmpInfoFileIsNotOk() {
+        List<String> info = snapshotInfoWithInfoFiles("__info_2026-11-23-10-00-00.part");
+        Assertions.assertNotEquals("OK", info.get(2));
+        Assertions.assertTrue(info.get(2).startsWith("ERROR"), info.get(2));
+    }
+
+    // TC-303
+    @Test
+    public void testSnapshotWithOnlyUnchecksummedInfoFileIsNotOk() {
+        List<String> info = snapshotInfoWithInfoFiles("__info_2026-11-23-10-00-00");
+        Assertions.assertNotEquals("OK", info.get(2));
+        Assertions.assertTrue(info.get(2).startsWith("ERROR"), info.get(2));
+    }
+
+    // TC-304
+    @Test
+    public void testSnapshotWithInfoFileAndLeftoverTmpShowsOnlyValidTimestamp() {
+        List<String> info = snapshotInfoWithInfoFiles(
+                "__info_2026-11-23-10-00-00.0cc175b9c0f1b6a831c399e269772661",
+                "__info_2026-11-23-10-00-00.part");
+        Assertions.assertEquals("OK", info.get(2));
+        Assertions.assertEquals("2026-11-23-10-00-00", info.get(1));
+    }
 }
