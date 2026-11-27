@@ -14,14 +14,21 @@
 
 #include "exec/iceberg/iceberg_delete_builder.h"
 
+#include <roaring/roaring64.h>
 #include <storage/chunk_helper.h>
+#include <zlib.h>
+
+#include <limits>
 
 #include "column/vectorized_fwd.h"
 #include "formats/orc/orc_chunk_reader.h"
 #include "formats/orc/orc_input_stream.h"
 #include "formats/parquet/file_reader.h"
 #include "gen_cpp/Types_types.h"
+#include "gutil/endian.h"
+#include "runtime/current_thread.h"
 #include "runtime/descriptors.h"
+#include "util/defer_op.h"
 
 namespace starrocks {
 
@@ -38,8 +45,8 @@ static const IcebergColumnMeta k_delete_file_pos{
         .id = INT32_MAX - 102, .col_name = "pos", .type = TPrimitiveType::BIGINT};
 
 StatusOr<std::unique_ptr<RandomAccessFile>> IcebergDeleteBuilder::open_random_access_file(
-        const TIcebergDeleteFile& delete_file, HdfsScannerStats& fs_stats, HdfsScannerStats& app_stats,
-        std::shared_ptr<io::SharedBufferedInputStream>& shared_buffered_input_stream,
+        const TIcebergDeleteFile& delete_file, int64_t offset, int64_t size, HdfsScannerStats& fs_stats,
+        HdfsScannerStats& app_stats, std::shared_ptr<io::SharedBufferedInputStream>& shared_buffered_input_stream,
         std::shared_ptr<io::CacheInputStream>& cache_input_stream) const {
     const OpenFileOptions options{.fs = _ctx.fs,
                                   .file_path = delete_file.full_path,
@@ -50,10 +57,10 @@ StatusOr<std::unique_ptr<RandomAccessFile>> IcebergDeleteBuilder::open_random_ac
     ASSIGN_OR_RETURN(auto file,
                      HdfsScanner::create_random_access_file(shared_buffered_input_stream, cache_input_stream, options));
     std::vector<io::SharedBufferedInputStream::IORange> io_ranges{};
-    int64_t offset = 0;
-    while (offset < delete_file.length) {
+    const int64_t end = offset + size;
+    while (offset < end) {
         const int64_t remain_length =
-                std::min(static_cast<int64_t>(config::io_coalesce_read_max_buffer_size), delete_file.length - offset);
+                std::min(static_cast<int64_t>(config::io_coalesce_read_max_buffer_size), end - offset);
         io_ranges.emplace_back(offset, remain_length);
         offset += remain_length;
     }
@@ -79,8 +86,8 @@ Status IcebergDeleteBuilder::build_parquet(const TIcebergDeleteFile& delete_file
     std::shared_ptr<io::SharedBufferedInputStream> shared_buffered_input_stream = nullptr;
     std::shared_ptr<io::CacheInputStream> cache_input_stream = nullptr;
 
-    ASSIGN_OR_RETURN(auto file, open_random_access_file(delete_file, fs_stats, app_stats, shared_buffered_input_stream,
-                                                        cache_input_stream));
+    ASSIGN_OR_RETURN(auto file, open_random_access_file(delete_file, 0, delete_file.length, fs_stats, app_stats,
+                                                        shared_buffered_input_stream, cache_input_stream));
 
     std::unique_ptr<parquet::FileReader> reader;
     try {
@@ -168,8 +175,8 @@ Status IcebergDeleteBuilder::build_orc(const TIcebergDeleteFile& delete_file) co
     std::shared_ptr<io::SharedBufferedInputStream> shared_buffered_input_stream;
     std::shared_ptr<io::CacheInputStream> cache_input_stream;
 
-    ASSIGN_OR_RETURN(auto file, open_random_access_file(delete_file, fs_stats, app_stats, shared_buffered_input_stream,
-                                                        cache_input_stream));
+    ASSIGN_OR_RETURN(auto file, open_random_access_file(delete_file, 0, delete_file.length, fs_stats, app_stats,
+                                                        shared_buffered_input_stream, cache_input_stream));
 
     auto input_stream = std::make_unique<ORCHdfsFileStream>(file.get(), delete_file.length, nullptr);
     std::unique_ptr<orc::Reader> reader;
@@ -206,6 +213,101 @@ Status IcebergDeleteBuilder::build_orc(const TIcebergDeleteFile& delete_file) co
         }
         RETURN_IF_ERROR(fill_skip_rowids(ret.value()));
     }
+    _skip_rows_ctx->deletion_bitmap = _deletion_bitmap;
+    update_delete_file_io_counter(_ctx.profile.runtime_profile, app_stats, fs_stats, cache_input_stream,
+                                  shared_buffered_input_stream);
+    return Status::OK();
+}
+
+// deletion-vector-v1 blob: [4B BE length][4B magic][roaring64 bitmap][4B BE CRC-32].
+static constexpr int64_t kDvLengthSize = 4;
+static constexpr int64_t kDvMagicSize = 4;
+static constexpr int64_t kDvCrcSize = 4;
+static constexpr int64_t kDvMinSize = kDvLengthSize + kDvMagicSize + 8 + kDvCrcSize;
+static constexpr uint32_t kDvMagic = 1681511377; // bytes {0xD1, 0xD3, 0x39, 0x64}
+
+Status IcebergDeleteBuilder::parse_deletion_vector_blob(const uint8_t* blob, int64_t content_size,
+                                                        DeletionBitmap* bitmap) {
+    if (content_size < kDvMinSize) {
+        return Status::InternalError(
+                strings::Substitute("Iceberg deletion vector blob too small: content_size_in_bytes=$0", content_size));
+    }
+
+    uint32_t blob_length;
+    memcpy(&blob_length, blob, kDvLengthSize);
+    blob_length = BigEndian::ToHost32(blob_length);
+    const int64_t expected_length = content_size - kDvLengthSize - kDvCrcSize;
+    if (static_cast<int64_t>(blob_length) != expected_length) {
+        return Status::InternalError(strings::Substitute(
+                "Iceberg deletion vector length mismatch: prefix=$0, expected=$1", blob_length, expected_length));
+    }
+
+    uint32_t magic_number;
+    memcpy(&magic_number, blob + kDvLengthSize, kDvMagicSize);
+    magic_number = LittleEndian::ToHost32(magic_number);
+    if (magic_number != kDvMagic) {
+        return Status::InternalError(
+                strings::Substitute("Iceberg deletion vector unexpected magic number: $0", magic_number));
+    }
+
+    uint32_t expected_crc;
+    memcpy(&expected_crc, blob + content_size - kDvCrcSize, kDvCrcSize);
+    expected_crc = BigEndian::ToHost32(expected_crc);
+    const uint32_t actual_crc = crc32(0, blob + kDvLengthSize, blob_length);
+    if (actual_crc != expected_crc) {
+        return Status::InternalError(strings::Substitute(
+                "Iceberg deletion vector CRC-32 mismatch: actual=$0, expected=$1", actual_crc, expected_crc));
+    }
+
+    const char* bitmap_ptr = reinterpret_cast<const char*>(blob) + kDvLengthSize + kDvMagicSize;
+    const size_t bitmap_length = content_size - kDvLengthSize - kDvMagicSize - kDvCrcSize;
+    const size_t serialized_size = roaring64_bitmap_portable_deserialize_size(bitmap_ptr, bitmap_length);
+    if (serialized_size != bitmap_length) {
+        return Status::InternalError(
+                strings::Substitute("Iceberg deletion vector bitmap length mismatch: parsed=$0, expected=$1",
+                                    serialized_size, bitmap_length));
+    }
+    roaring64_bitmap_t* deserialized = roaring64_bitmap_portable_deserialize_safe(bitmap_ptr, bitmap_length);
+    if (deserialized == nullptr) {
+        return Status::InternalError("Failed to deserialize Iceberg deletion vector roaring64 bitmap");
+    }
+    DeferOp free_bitmap([&deserialized] { roaring64_bitmap_free(deserialized); });
+    const char* reason = nullptr;
+    if (!roaring64_bitmap_internal_validate(deserialized, &reason)) {
+        return Status::InternalError(strings::Substitute("Invalid Iceberg deletion vector bitmap: $0", reason));
+    }
+
+    bitmap->merge(deserialized);
+    return Status::OK();
+}
+
+Status IcebergDeleteBuilder::build_deletion_vector(const TIcebergDeleteFile& delete_file) const {
+    if (!delete_file.__isset.content_offset || !delete_file.__isset.content_size_in_bytes) {
+        return Status::InternalError("Iceberg deletion vector missing content_offset/content_size_in_bytes");
+    }
+    const int64_t content_offset = delete_file.content_offset;
+    const int64_t content_size = delete_file.content_size_in_bytes;
+    if (content_offset < 0 || content_size < kDvMinSize ||
+        content_size - kDvLengthSize - kDvCrcSize > std::numeric_limits<uint32_t>::max() || delete_file.length < 0 ||
+        content_offset > delete_file.length || content_size > delete_file.length - content_offset) {
+        return Status::InvalidArgument(
+                strings::Substitute("Invalid Iceberg deletion vector range: path=$0, offset=$1, size=$2, file_size=$3",
+                                    delete_file.full_path, content_offset, content_size, delete_file.length));
+    }
+
+    HdfsScannerStats app_stats;
+    HdfsScannerStats fs_stats;
+    std::shared_ptr<io::SharedBufferedInputStream> shared_buffered_input_stream;
+    std::shared_ptr<io::CacheInputStream> cache_input_stream;
+    ASSIGN_OR_RETURN(auto file, open_random_access_file(delete_file, content_offset, content_size, fs_stats, app_stats,
+                                                        shared_buffered_input_stream, cache_input_stream));
+
+    std::vector<uint8_t> blob;
+    TRY_CATCH_BAD_ALLOC(blob.resize(content_size));
+    RETURN_IF_ERROR(file->read_at_fully(content_offset, blob.data(), content_size));
+
+    RETURN_IF_ERROR(parse_deletion_vector_blob(blob.data(), content_size, _deletion_bitmap.get()));
+
     _skip_rows_ctx->deletion_bitmap = _deletion_bitmap;
     update_delete_file_io_counter(_ctx.profile.runtime_profile, app_stats, fs_stats, cache_input_stream,
                                   shared_buffered_input_stream);
