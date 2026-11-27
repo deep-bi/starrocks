@@ -25,6 +25,7 @@ set(PLATFORM_FILES
   fs_broker.cpp
   broker_mgr.cpp
   download_util.cpp
+  http/be_peer_http.cpp
   http/ev_http_server.cpp
   http/http_auth.cpp
   http/http_channel.cpp

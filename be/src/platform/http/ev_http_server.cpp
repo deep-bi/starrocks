@@ -64,6 +64,7 @@
 #include "common/system/backend_options.h"
 #include "common/thread/thread.h"
 #include "common/util/debug_util.h"
+#include "platform/http/be_peer_http.h"
 #include "platform/http/http_channel.h"
 #include "platform/http/http_handler.h"
 #include "platform/http/http_headers.h"
@@ -360,6 +361,11 @@ Status EvHttpServer::start() {
 
     if (config::be_http_ssl_enable) {
         RETURN_IF_ERROR(_init_ssl_ctx());
+        // Clone and replication download from other BEs over https and fail without a CA to verify them.
+        Status peer_tls = be_peer_http::check_tls_config();
+        if (!peer_tls.ok()) {
+            LOG(WARNING) << peer_tls.message() << ". Clone and replication from other BEs will fail.";
+        }
     }
 
     // bind to
@@ -470,6 +476,19 @@ Status EvHttpServer::start() {
 
             evhttp_set_newreqcb(http, on_connection, this);
             evhttp_set_gencb(http, on_request, this);
+
+#ifdef BE_TEST
+            // Tell tests when this worker is actually running its event loop. event_base_loop() resets the
+            // break flag on entry, so an event_base_loopbreak() from stop() issued before that is lost and
+            // join() hangs. The callback runs inside the loop, after that reset.
+            struct timeval zero_tv = {0, 0};
+            event_base_once(
+                    base, -1, EV_TIMEOUT,
+                    [](evutil_socket_t, short, void*) {
+                        TEST_SYNC_POINT_CALLBACK("EvHttpServer::worker:in_dispatch", nullptr);
+                    },
+                    nullptr, &zero_tv);
+#endif
 
             event_base_dispatch(base);
         };

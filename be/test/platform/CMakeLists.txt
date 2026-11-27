@@ -42,6 +42,7 @@ set(PLATFORM_TEST_FILES
 
 if(NOT APPLE)
     list(APPEND PLATFORM_TEST_FILES
+        be_peer_http_test.cpp
         ev_http_server_test.cpp
     )
 else()
