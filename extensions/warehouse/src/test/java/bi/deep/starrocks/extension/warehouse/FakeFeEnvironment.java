@@ -74,6 +74,11 @@ class FakeFeEnvironment implements FeEnvironment {
     /** Resource group name to the warehouse names in its 'warehouses' property. */
     final Map<String, List<String>> resourceGroups = new LinkedHashMap<>();
 
+    /** Stands in for the lock the FE holds while it runs an ALTER SYSTEM statement. */
+    final Object alterSystemLock = new Object();
+    /** True while the FE restores a cluster snapshot. */
+    volatile boolean restoringClusterSnapshot;
+
     /** The user whose session is bound to the calling thread, or null for background work. */
     String sessionUser;
     /** A new token represents a different connection, even when the logged-in user is the same. */
@@ -246,6 +251,16 @@ class FakeFeEnvironment implements FeEnvironment {
     }
 
     @Override
+    public Object alterSystemLock() {
+        return alterSystemLock;
+    }
+
+    @Override
+    public boolean isRestoringClusterSnapshot() {
+        return restoringClusterSnapshot;
+    }
+
+    @Override
     public boolean runPeriodically(String name, long intervalMs, Runnable task) {
         if (periodicTasks.containsKey(name)) {
             return false;
@@ -320,14 +335,16 @@ class FakeFeEnvironment implements FeEnvironment {
     }
 
     /**
-     * Adds a node the way ALTER SYSTEM ADD COMPUTE NODE ... INTO WAREHOUSE does: the warehouse stamps its ids on
-     * the node, then the node becomes visible in the cluster.
+     * Adds a node the way ALTER SYSTEM ADD COMPUTE NODE ... INTO WAREHOUSE does: under the FE's lock, the
+     * warehouse stamps its ids on the node, then the node becomes visible in the cluster.
      */
     ComputeNode addNode(long nodeId, String host, Warehouse warehouse, boolean alive) throws DdlException {
         ComputeNode node = new ComputeNode(nodeId, host, 9050);
-        warehouse.addNodeToCNGroup(node, "");
-        node.setAlive(alive);
-        nodes.add(node);
+        synchronized (alterSystemLock) {
+            warehouse.addNodeToCNGroup(node, "");
+            node.setAlive(alive);
+            nodes.add(node);
+        }
         return node;
     }
 
