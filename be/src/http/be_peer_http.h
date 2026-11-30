@@ -22,13 +22,18 @@ namespace starrocks {
 
 class HttpClient;
 
-// Requests from this BE to the be_http_port of other BEs, such as the snapshot downloads of clone
-// and replication. With be_http_ssl_enable, every BE serves only TLS on be_http_port, so these
-// requests use https and verify the peer against be_http_ssl_ca_cert_file.
+// Requests from this BE to other BEs and to the FEs: the snapshot downloads of clone and replication
+// from be_http_port, and the CREATE FILE downloads and the fe_metrics scan from the FE HTTP port.
+// With be_http_ssl_enable, every BE serves only TLS on be_http_port and the FEs must serve only
+// HTTPS (enable_http = false), so these requests use https and verify the peer against
+// be_http_ssl_ca_cert_file.
 namespace be_peer_http {
 
 // "https" when be_http_ssl_enable is true, otherwise "http".
 const char* scheme();
+
+// "<scheme>://<host>:<port>", with an IPv6 host in brackets.
+std::string url_prefix(const std::string& host, int port);
 
 // With be_http_ssl_enable, checks that be_http_ssl_ca_cert_file is set and readable. Always OK
 // when be_http_ssl_enable is false.
@@ -37,6 +42,11 @@ Status check_tls_config();
 // client->init(url). For an https url, also verifies the peer against be_http_ssl_ca_cert_file
 // only, and fails with an error that names the setting if it is empty or unreadable.
 Status init_client(HttpClient* client, const std::string& url);
+
+// For a failed request from this BE to an FE. With be_http_ssl_enable, a failed TLS handshake
+// usually means that the FE still serves plain HTTP on the port it announced, so the error is
+// logged and returned with both settings named. Returns st unchanged otherwise.
+Status explain_fe_error(const HttpClient& client, const Status& st);
 
 } // namespace be_peer_http
 } // namespace starrocks

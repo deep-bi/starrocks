@@ -88,8 +88,9 @@ public final class FrontendHttpEndpoint {
 
     /**
      * The FE HTTP port announced outside the FEs: to BEs and CNs (heartbeat and information_schema scans)
-     * and in SHOW FRONTENDS. BEs and CNs have no HTTPS client, so this is the plain port while the plain
-     * listener is enabled, whatever the FEs use among themselves.
+     * and in SHOW FRONTENDS. This is the plain port while the plain listener is enabled, whatever the FEs use
+     * among themselves. BEs and CNs call it over HTTPS only with be_http_ssl_enable, which requires
+     * enable_http = false.
      */
     public static int getAnnouncedPort() {
         return Config.enable_http ? Config.http_port : Config.https_port;

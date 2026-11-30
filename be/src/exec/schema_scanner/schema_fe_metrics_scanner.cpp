@@ -20,6 +20,7 @@
 #include "exec/schema_scanner/schema_helper.h"
 #include "gutil/strings/numbers.h"
 #include "gutil/strings/substitute.h"
+#include "http/be_peer_http.h"
 #include "http/http_client.h"
 #include "runtime/runtime_state.h"
 #include "types/logical_type.h"
@@ -43,12 +44,12 @@ SchemaFeMetricsScanner::~SchemaFeMetricsScanner() = default;
 Status SchemaFeMetricsScanner::_get_fe_metrics(RuntimeState* state) {
     for (const TFrontend& frontend : _param->frontends) {
         std::string metrics;
-        std::string url = "http://" + frontend.ip + ":" + SimpleItoa(frontend.http_port) + "/metrics?type=json";
+        std::string url = be_peer_http::url_prefix(frontend.ip, frontend.http_port) + "/metrics?type=json";
         auto timeout = state->query_options().query_timeout * 1000 / 2;
         auto mmetrics_cb = [&url, &metrics, &timeout](HttpClient* client) {
-            RETURN_IF_ERROR(client->init(url));
+            RETURN_IF_ERROR(be_peer_http::init_client(client, url));
             client->set_timeout_ms(timeout);
-            RETURN_IF_ERROR(client->execute(&metrics));
+            RETURN_IF_ERROR(be_peer_http::explain_fe_error(*client, client->execute(&metrics)));
             return Status::OK();
         };
         RETURN_IF_ERROR(HttpClient::execute_with_retry(2 /* retry times */, 1 /* sleep interval */, mmetrics_cb));
