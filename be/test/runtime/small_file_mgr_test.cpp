@@ -107,7 +107,7 @@ public:
 
 TEST_F(SmallFileMgrTest, test_get_file) {
     TNetworkAddress addr;
-    addr.__set_hostname("http://127.0.0.1");
+    addr.__set_hostname("127.0.0.1");
     TMasterInfo info;
     info.__set_network_address(addr);
     info.__set_http_port(real_port);

@@ -46,6 +46,7 @@
 #include "fs/fs_util.h"
 #include "gutil/strings/split.h"
 #include "gutil/strings/substitute.h"
+#include "http/be_peer_http.h"
 #include "http/http_client.h"
 #include "runtime/exec_env.h"
 #include "util/md5.h"
@@ -171,14 +172,15 @@ Status SmallFileMgr::_download_file(int64_t file_id, const std::string& md5, std
 
     std::stringstream url_ss;
     TMasterInfo master_info = get_master_info();
-    url_ss << master_info.network_address.hostname << ":" << master_info.http_port << "/api/get_small_file?"
-           << "file_id=" << file_id << "&token=" << master_info.token;
+    url_ss << be_peer_http::url_prefix(master_info.network_address.hostname, master_info.http_port)
+           << "/api/get_small_file?file_id=" << file_id;
 
+    LOG(INFO) << "download file from: " << url_ss.str();
+
+    url_ss << "&token=" << master_info.token;
     std::string url = url_ss.str();
 
-    LOG(INFO) << "download file from: " << url;
-
-    RETURN_IF_ERROR(client.init(url));
+    RETURN_IF_ERROR(be_peer_http::init_client(&client, url));
     Status status;
     Md5Digest digest;
     auto download_cb = [&status, &tmp_file, &fp, &digest](const void* data, size_t length) {
@@ -191,7 +193,7 @@ Status SmallFileMgr::_download_file(int64_t file_id, const std::string& md5, std
         }
         return true;
     };
-    RETURN_IF_ERROR(client.execute(download_cb));
+    RETURN_IF_ERROR(be_peer_http::explain_fe_error(client, client.execute(download_cb)));
     RETURN_IF_ERROR(status);
     digest.digest();
 
