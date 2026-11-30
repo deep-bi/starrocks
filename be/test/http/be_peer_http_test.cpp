@@ -160,6 +160,15 @@ TEST_F(BePeerHttpTest, scheme_follows_be_http_ssl_enable) {
     EXPECT_STREQ("https", be_peer_http::scheme());
 }
 
+TEST_F(BePeerHttpTest, url_prefix_follows_be_http_ssl_enable) {
+    config::be_http_ssl_enable = false;
+    EXPECT_EQ("http://127.0.0.1:8030", be_peer_http::url_prefix("127.0.0.1", 8030));
+    config::be_http_ssl_enable = true;
+    EXPECT_EQ("https://127.0.0.1:8443", be_peer_http::url_prefix("127.0.0.1", 8443));
+    EXPECT_EQ("https://fe1.example.com:8443", be_peer_http::url_prefix("fe1.example.com", 8443));
+    EXPECT_EQ("https://[::1]:8443", be_peer_http::url_prefix("::1", 8443));
+}
+
 TEST_F(BePeerHttpTest, no_ca_file_needed_over_http) {
     config::be_http_ssl_enable = false;
     config::be_http_ssl_ca_cert_file = "";
@@ -340,6 +349,38 @@ TEST_F(BePeerHttpsTest, redirect_to_http_is_not_followed) {
     EXPECT_NE(std::string_view::npos, st.message().find("Protocol \"http\" not supported or disabled in libcurl"))
             << st;
     EXPECT_EQ(calls + 1, s_plain_ok.calls.load()) << st;
+}
+
+// An FE that still serves plain HTTP on the port it announces, as with enable_http = true on the FEs.
+TEST_F(BePeerHttpsTest, fe_without_tls_names_both_settings) {
+    int calls = s_plain_ok.calls.load();
+    HttpClient client;
+    ASSERT_OK(be_peer_http::init_client(&client, "https" + s_plain_url.substr(4) + "/ok"));
+    client.set_timeout_ms(10000);
+    std::string response;
+    Status failed = client.execute(&response);
+    ASSERT_FALSE(failed.ok());
+    EXPECT_EQ(CURLE_SSL_CONNECT_ERROR, client.last_curl_code()) << failed;
+    EXPECT_EQ(calls, s_plain_ok.calls.load());
+
+    Status st = be_peer_http::explain_fe_error(client, failed);
+    EXPECT_NE(std::string_view::npos, st.message().find(failed.message())) << st;
+    EXPECT_NE(std::string_view::npos, st.message().find("be_http_ssl_enable = true")) << st;
+    EXPECT_NE(std::string_view::npos, st.message().find("enable_http = false")) << st;
+
+    config::be_http_ssl_enable = false;
+    EXPECT_EQ(failed.message(), be_peer_http::explain_fe_error(client, failed).message());
+}
+
+TEST_F(BePeerHttpsTest, fe_certificate_error_is_not_explained) {
+    config::be_http_ssl_ca_cert_file = s_other_ca_file;
+    HttpClient client;
+    ASSERT_OK(be_peer_http::init_client(&client, s_https_url + "/ok"));
+    client.set_timeout_ms(10000);
+    std::string response;
+    Status failed = client.execute(&response);
+    ASSERT_FALSE(failed.ok());
+    EXPECT_EQ(failed.message(), be_peer_http::explain_fe_error(client, failed).message());
 }
 
 TEST_F(BePeerHttpsTest, http_peer_without_https) {

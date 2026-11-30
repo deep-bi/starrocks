@@ -704,13 +704,14 @@ This topic introduces the following types of FE configurations:
 - Is mutable: No
 - Description: Whether the FE serves plain HTTP on `http_port`. Set this item to `false` to serve HTTPS only. That requires `enable_https` to be `true`, and the FE refuses to start when both items are `false`. Use the same value on all FEs. When this item is `false`:
   - FEs call each other over HTTPS on `https_port`. This covers the FE heartbeat, checkpoints, image transfer, a new FE joining the cluster, and OAuth2 forwarding. Each FE checks the certificate of the other FE against the trust store of its JVM, and checks the host name. The certificate of every FE must be trusted by the JVMs of all FEs. It must also cover the host name or IP address with which the FE was added to the cluster.
-  - BEs and CNs receive `https_port` as the HTTP port of the FE, but they cannot call the FE over HTTPS yet. Files created with `CREATE FILE` cannot be downloaded, and `information_schema.fe_metrics` cannot be queried. A BE that is shutting down also cannot redirect Stream Load clients to the leader FE.
+  - BEs and CNs receive `https_port` as the HTTP port of the FE. They call the FE over HTTPS only when the BE item `be_http_ssl_enable` is `true`, so set it on all BEs and CNs. Otherwise, files created with `CREATE FILE` cannot be downloaded, `information_schema.fe_metrics` cannot be queried, and a BE that is shutting down redirects Stream Load clients to `http` on `https_port`. BEs verify the FE certificates against the BE item `be_http_ssl_ca_cert_file`. The certificate of the leader FE must also cover the address that it sends to BEs in heartbeats, which is its IP address unless the FEs run in FQDN mode.
   - Health checks, load balancers, and monitoring that use `http_port` must move to `https_port`.
 
   To move a running cluster to HTTPS only:
   1. Set `enable_https` to `true` and configure the keystore on all FEs. Restart the FEs one at a time.
   2. Move all clients to `https_port`.
-  3. Set `enable_http` to `false` on all FEs. Restart the FEs one at a time. Until the last FE restarts, the FEs that still serve plain HTTP cannot reach the FEs already switched. The leader FE reports those FEs as not alive, and checkpoints and `ADMIN SET FRONTEND CONFIG` skip them.
+  3. Set `be_http_ssl_enable` to `true` and configure `be_http_ssl_ca_cert_file` on all BEs and CNs, and set `be_https_enabled` to `true` on all FEs. Restart the nodes one at a time. Until step 4 ends, `CREATE FILE` downloads, `information_schema.fe_metrics` queries, and the Stream Load redirects of BEs that shut down fail. While the BEs restart, clone and Stream Load redirects can also fail, as described for `be_http_ssl_enable`. Run steps 3 and 4 back to back.
+  4. Set `enable_http` to `false` on all FEs. Restart the FEs one at a time. Until the last FE restarts, the FEs that still serve plain HTTP cannot reach the FEs already switched. The leader FE reports those FEs as not alive, and checkpoints and `ADMIN SET FRONTEND CONFIG` skip them.
 
   In the 3.5.x-deepbi releases, `enable_https` replaced the HTTP listener. In this release it adds the HTTPS listener next to it. If you upgrade a cluster that ran with `enable_https` set to `true`, add `enable_http = false` to keep the FEs on HTTPS only.
 - Introduced in: 4.0.16-deepbi1

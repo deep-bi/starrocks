@@ -50,6 +50,7 @@ Status HttpClient::init(const std::string& url) {
         curl_slist_free_all(_header_list);
         _header_list = nullptr;
     }
+    _last_curl_code = CURLE_OK;
     // set error_buf
     _error_buf[0] = 0;
     auto code = curl_easy_setopt(_curl, CURLOPT_ERRORBUFFER, _error_buf);
@@ -208,6 +209,7 @@ Status HttpClient::execute_delete_request(const std::string& payload, std::strin
 Status HttpClient::execute(const std::function<bool(const void* data, size_t length)>& callback) {
     _callback = &callback;
     auto code = curl_easy_perform(_curl);
+    _last_curl_code = code;
     if (code != CURLE_OK) {
         LOG(WARNING) << "fail to execute HTTP client, errmsg=" << _to_errmsg(code);
         return Status::InternalError(_to_errmsg(code));
