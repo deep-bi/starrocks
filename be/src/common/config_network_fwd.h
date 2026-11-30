@@ -92,9 +92,9 @@ CONF_Alias(be_http_port, webserver_port);
 // only adds optional TLS to brpc_port.
 CONF_Bool(be_http_ssl_enable, "false");
 
-// CA bundle (PEM file) that this BE trusts when it downloads from other BEs over https, as clone and
-// replication do when be_http_ssl_enable is true. Required in that case. Peer certificates must name
-// each BE by the host it is registered with.
+// CA bundle (PEM file) that this BE trusts when it calls other BEs and the FEs over https, as clone,
+// replication and CREATE FILE downloads do when be_http_ssl_enable is true.
+// Required in that case. Peer certificates must name each node by the host it is registered with.
 CONF_String(be_http_ssl_ca_cert_file, "");
 
 CONF_Int32(arrow_flight_port, "-1");
