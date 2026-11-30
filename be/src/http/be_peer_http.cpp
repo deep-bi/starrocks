@@ -20,7 +20,9 @@
 #include <system_error>
 
 #include "common/config.h"
+#include "common/logging.h"
 #include "http/http_client.h"
+#include "util/network_util.h"
 
 namespace starrocks::be_peer_http {
 
@@ -29,7 +31,7 @@ static const std::string HTTPS_PREFIX = "https://";
 static Status check_ca_file(const std::string& ca_file) {
     if (ca_file.empty()) {
         return Status::InvalidArgument(
-                "be_http_ssl_ca_cert_file is empty, so this BE cannot verify other BEs over https");
+                "be_http_ssl_ca_cert_file is empty, so this BE cannot verify other BEs and FEs over https");
     }
     if (access(ca_file.c_str(), R_OK) != 0) {
         return Status::InvalidArgument("be_http_ssl_ca_cert_file " + ca_file +
@@ -40,6 +42,10 @@ static Status check_ca_file(const std::string& ca_file) {
 
 const char* scheme() {
     return config::be_http_ssl_enable ? "https" : "http";
+}
+
+std::string url_prefix(const std::string& host, int port) {
+    return std::string(scheme()) + "://" + get_host_port(host, port);
 }
 
 Status check_tls_config() {
@@ -57,6 +63,17 @@ Status init_client(HttpClient* client, const std::string& url) {
     const std::string& ca_file = config::be_http_ssl_ca_cert_file;
     RETURN_IF_ERROR(check_ca_file(ca_file));
     return client->use_ssl_ca_file(ca_file);
+}
+
+Status explain_fe_error(const HttpClient& client, const Status& st) {
+    if (st.ok() || !config::be_http_ssl_enable || client.last_curl_code() != CURLE_SSL_CONNECT_ERROR) {
+        return st;
+    }
+    std::string msg = std::string(st.message()) +
+                      ". The TLS handshake with the FE failed. With be_http_ssl_enable = true on the BEs, the FEs "
+                      "must run with enable_http = false";
+    LOG(WARNING) << msg;
+    return Status::InternalError(msg);
 }
 
 } // namespace starrocks::be_peer_http

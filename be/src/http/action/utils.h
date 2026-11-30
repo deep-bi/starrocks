@@ -21,6 +21,7 @@
 
 #include "agent/master_info.h"
 #include "common/logging.h"
+#include "http/be_peer_http.h"
 #include "http/http_channel.h"
 #include "http/http_request.h"
 #include "util/network_util.h"
@@ -44,8 +45,8 @@ inline bool redirect_to_fe_leader(HttpRequest* req, const std::string& label, co
                      << " get_master_info failed or FE address unset, reply SERVICE_UNAVAILABLE, label=" << label;
         return false;
     }
-    std::string redirect_url = fmt::format(
-            "http://{}{}", get_host_port(master_info->network_address.hostname, master_info->http_port), req->uri());
+    std::string redirect_url =
+            be_peer_http::url_prefix(master_info->network_address.hostname, master_info->http_port) + req->uri();
     LOG(INFO) << "[redirect] " << source << " sending 307 to FE leader, redirect_url=" << redirect_url
               << ", label=" << label;
     evhttp_add_header(evhttp_request_get_output_headers(req->get_evhttp_request()), "Location", redirect_url.c_str());

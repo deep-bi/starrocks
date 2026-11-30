@@ -266,6 +266,34 @@ TEST_F(TransactionStreamLoadActionTest, txn_begin_redirects_after_shutdown_delay
     ASSERT_NE(std::strstr(location, "http://127.0.0.1:8030"), nullptr);
 }
 
+// With be_http_ssl_enable, the FEs serve HTTPS only, and the leader announces its https_port.
+TEST_F(TransactionStreamLoadActionTest, txn_begin_redirects_to_https_with_be_http_ssl_enable) {
+    bool ssl_enable = config::be_http_ssl_enable;
+    DeferOp restore([ssl_enable]() { config::be_http_ssl_enable = ssl_enable; });
+    config::be_http_ssl_enable = true;
+    TMasterInfo master_info;
+    master_info.__set_network_address(make_network_address("127.0.0.1", 8030));
+    master_info.__set_http_port(8443);
+    ASSERT_TRUE(update_master_info(master_info));
+
+    k_response_str.clear();
+    k_starrocks_exit.store(true);
+    k_starrocks_fe_aware_shutdown_ms.store(MonotonicMillis() - config::graceful_exit_reject_delay_ms - 1);
+
+    TransactionManagerAction txn_action(&_env);
+    HttpRequest b(_evhttp_req);
+    b._headers.emplace(HttpHeaders::AUTHORIZATION, "Basic cm9vdDo=");
+    b._headers.emplace(HttpHeaders::CONTENT_LENGTH, "0");
+    b._headers.emplace(HTTP_LABEL_KEY, "123");
+    b._params.emplace(HTTP_TXN_OP_KEY, TXN_BEGIN);
+    txn_action.handle(&b);
+
+    ASSERT_EQ(k_response_status, HttpStatus::TEMPORARY_REDIRECT);
+    auto* location = evhttp_find_header(evhttp_request_get_output_headers(_evhttp_req), HttpHeaders::LOCATION);
+    ASSERT_NE(location, nullptr);
+    ASSERT_TRUE(std::string_view(location).starts_with("https://127.0.0.1:8443")) << location;
+}
+
 TEST_F(TransactionStreamLoadActionTest, txn_begin_retry_redirected_after_shutdown_delay) {
     TMasterInfo master_info;
     master_info.__set_network_address(make_network_address("127.0.0.1", 8030));
