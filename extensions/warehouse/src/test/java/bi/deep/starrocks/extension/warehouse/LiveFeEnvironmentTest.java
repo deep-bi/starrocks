@@ -13,6 +13,8 @@
 package bi.deep.starrocks.extension.warehouse;
 
 import com.staros.proto.WorkerGroupDetailInfo;
+import com.starrocks.alter.AlterJobMgr;
+import com.starrocks.alter.SystemHandler;
 import com.starrocks.authorization.AccessDeniedException;
 import com.starrocks.authorization.AuthorizationMgr;
 import com.starrocks.authorization.ObjectType;
@@ -23,6 +25,7 @@ import com.starrocks.catalog.UserIdentity;
 import com.starrocks.common.ErrorCode;
 import com.starrocks.common.ErrorReportException;
 import com.starrocks.lake.StarOSAgent;
+import com.starrocks.lake.snapshot.RestoreClusterSnapshotMgr;
 import com.starrocks.metric.Metric;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.persist.EditLog;
@@ -36,12 +39,16 @@ import com.starrocks.server.NodeMgr;
 import com.starrocks.server.RunMode;
 import com.starrocks.server.WarehouseManager;
 import com.starrocks.sql.analyzer.Authorizer;
+import com.starrocks.sql.ast.AddBackendClause;
+import com.starrocks.sql.ast.AddComputeNodeClause;
+import com.starrocks.sql.parser.NodePosition;
 import com.starrocks.system.Backend;
 import com.starrocks.system.ComputeNode;
 import com.starrocks.system.SystemInfoService;
 import com.starrocks.warehouse.cngroup.ComputeResource;
 import com.starrocks.warehouse.cngroup.LazyComputeResource;
 import com.starrocks.warehouse.cngroup.WarehouseComputeResource;
+import mockit.Delegate;
 import mockit.Expectations;
 import mockit.Mocked;
 import mockit.Verifications;
@@ -344,6 +351,64 @@ public class LiveFeEnvironmentTest {
         group.setName(name);
         group.setWarehouses(warehouses);
         return group;
+    }
+
+    /**
+     * ALTER SYSTEM ADD COMPUTE NODE and ADD BACKEND run inside SystemHandler.process, which holds the lock that
+     * DROP WAREHOUSE waits for: the warehouse stamps the node and the node is listed within that call. The FE's
+     * own handler runs the statements here; only the node list behind it is mocked.
+     */
+    @Test
+    public void nodesJoinWarehousesUnderTheLockThatDropWaitsFor() throws Exception {
+        wireGlobalState();
+        // Real objects: JMockit cannot mock the handler, which is a Thread. Not started, process() runs on the
+        // calling thread, as it does for a statement.
+        SystemHandler handler = new SystemHandler();
+        AlterJobMgr alterJobMgr = new AlterJobMgr(null, null, handler);
+        List<String> lockHeldDuringAdd = new java.util.ArrayList<>();
+        new Expectations() {
+            {
+                globalStateMgr.getAlterJobMgr();
+                result = alterJobMgr;
+                minTimes = 0;
+                clusterInfo.addComputeNodes((AddComputeNodeClause) any);
+                result = new Delegate<Void>() {
+                    @SuppressWarnings("unused")
+                    void add(AddComputeNodeClause clause) {
+                        lockHeldDuringAdd.add("ADD COMPUTE NODE " + Thread.holdsLock(live.alterSystemLock()));
+                    }
+                };
+                clusterInfo.addBackends((AddBackendClause) any);
+                result = new Delegate<Void>() {
+                    @SuppressWarnings("unused")
+                    void add(AddBackendClause clause) {
+                        lockHeldDuringAdd.add("ADD BACKEND " + Thread.holdsLock(live.alterSystemLock()));
+                    }
+                };
+            }
+        };
+
+        Assertions.assertSame(handler, live.alterSystemLock());
+        handler.process(java.util.Collections.singletonList(new AddComputeNodeClause(
+                java.util.Collections.singletonList("cn-a:9050"), "research", "", NodePosition.ZERO)), null, null);
+        handler.process(java.util.Collections.singletonList(new AddBackendClause(
+                java.util.Collections.singletonList("be-a:9050"), "research", "", NodePosition.ZERO)), null, null);
+
+        Assertions.assertEquals(java.util.Arrays.asList("ADD COMPUTE NODE true", "ADD BACKEND true"), lockHeldDuringAdd);
+        Assertions.assertFalse(Thread.holdsLock(handler));
+    }
+
+    @Test
+    public void theRestoreOfAClusterSnapshotIsWhatTheFeReports(@Mocked RestoreClusterSnapshotMgr restore) {
+        new Expectations() {
+            {
+                RestoreClusterSnapshotMgr.isRestoring();
+                returns(true, false);
+            }
+        };
+
+        Assertions.assertTrue(live.isRestoringClusterSnapshot());
+        Assertions.assertFalse(live.isRestoringClusterSnapshot());
     }
 
     /**

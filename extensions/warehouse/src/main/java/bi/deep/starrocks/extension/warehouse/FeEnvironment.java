@@ -116,6 +116,21 @@ interface FeEnvironment {
     Optional<String> findWarehouseReference(long warehouseId) throws DdlException;
 
     /**
+     * The FE runs ALTER SYSTEM ADD COMPUTE NODE and ADD BACKEND while it holds this lock, from the warehouse's
+     * {@code addNodeToCNGroup} until the node is in the node list. A thread that holds it sees no node halfway
+     * into a warehouse, except while the FE restores a cluster snapshot.
+     *
+     * @return the object whose monitor is that lock
+     */
+    Object alterSystemLock();
+
+    /**
+     * @return true while this FE restores a cluster snapshot at start. The restore adds compute nodes to
+     *         warehouses without {@link #alterSystemLock()}
+     */
+    boolean isRestoringClusterSnapshot();
+
+    /**
      * Runs {@code task} once the FE has loaded its metadata, and then again every {@code intervalMs}.
      *
      * @return false when a task with this name is already running in this FE process; nothing is started then

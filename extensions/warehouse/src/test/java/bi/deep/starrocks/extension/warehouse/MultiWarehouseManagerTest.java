@@ -27,6 +27,7 @@ import com.starrocks.sql.ast.warehouse.CreateWarehouseStmt;
 import com.starrocks.sql.ast.warehouse.DropWarehouseStmt;
 import com.starrocks.sql.ast.warehouse.ResumeWarehouseStmt;
 import com.starrocks.sql.ast.warehouse.SuspendWarehouseStmt;
+import com.starrocks.system.Backend;
 import com.starrocks.system.ComputeNode;
 import com.starrocks.warehouse.DefaultWarehouse;
 import com.starrocks.warehouse.Warehouse;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -43,6 +45,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
@@ -51,6 +55,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Exercises the manager against an in-memory FE. No FE class is mocked: the statements, the edit-log entries
@@ -725,6 +735,164 @@ public class MultiWarehouseManagerTest {
 
         Assertions.assertFalse(manager.warehouseExists("research"));
         Assertions.assertEquals(Collections.singletonMap(501L, 1), fe.workerGroups);
+    }
+
+    // ------------------------------------------------------------------ DROP while a node joins
+
+    /**
+     * ALTER SYSTEM ADD ... INTO WAREHOUSE holds the FE's lock from the moment the warehouse stamps the node until
+     * the node is listed. A DROP that comes in between waits, and the node check then refuses it. Backends join a
+     * warehouse the same way as compute nodes.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"compute node", "backend"})
+    @Timeout(60)
+    public void dropWaitsForANodeThatIsJoiningAndThenNamesIt(String kind) throws Exception {
+        manager.createWarehouse(create("research"));
+        UserDefinedWarehouse research = user("research");
+        ComputeNode node = "backend".equals(kind) ? new Backend(20001L, "cn-a", 9050) : new ComputeNode(20001L, "cn-a", 9050);
+        CountDownLatch stamped = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        try {
+            Running add = addUnderTheFeLock(node, research, stamped, finish, true);
+            Assertions.assertTrue(stamped.await(10, TimeUnit.SECONDS), "the warehouse stamps the node");
+            Running drop = drop("research");
+            drop.awaitBlockedOn(fe.alterSystemLock);
+            Assertions.assertFalse(research.isRetired(), "the warehouse is retired only once the add is done");
+
+            finish.countDown();
+            Assertions.assertNull(add.failure());
+            DdlException refused = Assertions.assertInstanceOf(DdlException.class, drop.failure());
+            Assertions.assertTrue(refused.getMessage().startsWith("Cannot drop warehouse research: 1 node(s) are"
+                    + " registered in it (cn-a:9050)."), refused.getMessage());
+        } finally {
+            finish.countDown();
+        }
+        Assertions.assertTrue(manager.warehouseExists("research"));
+        Assertions.assertFalse(research.isRetired());
+        Assertions.assertEquals(Collections.singletonList(OperationType.OP_CREATE_WAREHOUSE), fe.journaledOperations());
+    }
+
+    /**
+     * An add can fail after the warehouse stamped the node; the node is then never listed. The FE lets go of its
+     * lock when the statement ends, and the DROP that waited goes ahead at once. No timeout is involved.
+     */
+    @Test
+    @Timeout(60)
+    public void dropGoesAheadAsSoonAsAFailedAddEnds() throws Exception {
+        manager.createWarehouse(create("research"));
+        UserDefinedWarehouse research = user("research");
+        CountDownLatch stamped = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        try {
+            Running add = addUnderTheFeLock(new ComputeNode(20001L, "cn-a", 9050), research, stamped, finish, false);
+            Assertions.assertTrue(stamped.await(10, TimeUnit.SECONDS), "the warehouse stamps the node");
+            Running drop = drop("research");
+            drop.awaitBlockedOn(fe.alterSystemLock);
+
+            finish.countDown();
+            Assertions.assertNull(add.failure());
+            Assertions.assertNull(drop.failure(), "DROP succeeds once the failed add has ended");
+        } finally {
+            finish.countDown();
+        }
+        Assertions.assertFalse(manager.warehouseExists("research"));
+        Assertions.assertEquals(Arrays.asList(OperationType.OP_CREATE_WAREHOUSE, OperationType.OP_DROP_WAREHOUSE),
+                fe.journaledOperations());
+    }
+
+    /**
+     * An FE that starts from a cluster snapshot adds the snapshot's compute nodes to their warehouses without the
+     * lock that DROP waits for. DROP is refused until that restore has finished.
+     */
+    @Test
+    public void dropIsRefusedWhileTheFeRestoresAClusterSnapshot() throws Exception {
+        manager.createWarehouse(create("research"));
+        UserDefinedWarehouse research = user("research");
+        fe.restoringClusterSnapshot = true;
+
+        String message = messageOf(DdlException.class, () -> manager.dropWarehouse(new DropWarehouseStmt(false, "research")));
+
+        Assertions.assertTrue(message.startsWith("Cannot drop warehouse research"), message);
+        Assertions.assertTrue(message.contains("restoring a cluster snapshot"), message);
+        Assertions.assertTrue(manager.warehouseExists("research"));
+        Assertions.assertFalse(research.isRetired());
+        Assertions.assertEquals(1, fe.journal.size());
+        // A missing warehouse is still a no-op with IF EXISTS.
+        manager.dropWarehouse(new DropWarehouseStmt(true, "nosuch"));
+
+        fe.restoringClusterSnapshot = false;
+        manager.dropWarehouse(new DropWarehouseStmt(false, "research"));
+        Assertions.assertFalse(manager.warehouseExists("research"));
+    }
+
+    /**
+     * Starts an ALTER SYSTEM ADD ... INTO WAREHOUSE the way the FE runs it, on a thread of its own: under the FE's
+     * lock the warehouse stamps the node, the edit log is written, then the node is listed. This one stops after
+     * the stamp until {@code finish} opens. With {@code listed} false it stands for an add that fails after the
+     * stamp, so the node is never listed.
+     */
+    private Running addUnderTheFeLock(ComputeNode node, Warehouse warehouse, CountDownLatch stamped,
+                                      CountDownLatch finish, boolean listed) {
+        return new Running("alter-system-add", () -> {
+            synchronized (fe.alterSystemLock) {
+                warehouse.addNodeToCNGroup(node, "");
+                stamped.countDown();
+                if (!finish.await(30, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("the test never let the add finish");
+                }
+                if (listed) {
+                    fe.nodes.add(node);
+                }
+            }
+            return null;
+        });
+    }
+
+    private Running drop(String name) {
+        return new Running("drop-warehouse", () -> {
+            manager.dropWarehouse(new DropWarehouseStmt(false, name));
+            return null;
+        });
+    }
+
+    /** A statement on a thread of its own, as an FE runs the statements of different connections. */
+    private static final class Running {
+        private final FutureTask<Void> result;
+        private final Thread thread;
+
+        Running(String name, Callable<Void> statement) {
+            result = new FutureTask<>(statement);
+            thread = new Thread(result, name);
+            // A statement that hangs must not keep the test JVM alive.
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        /** Waits until the statement is blocked on the monitor of {@code lock}. */
+        void awaitBlockedOn(Object lock) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (true) {
+                ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+                if (info != null && info.getThreadState() == Thread.State.BLOCKED && info.getLockInfo() != null
+                        && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(lock)) {
+                    return;
+                }
+                Assertions.assertFalse(result.isDone(), thread.getName() + " ended without waiting for the lock");
+                Assertions.assertTrue(System.nanoTime() < deadline, thread.getName() + " is not waiting for the lock");
+                Thread.sleep(5);
+            }
+        }
+
+        /** @return what the statement threw, or null when it succeeded */
+        Throwable failure() throws InterruptedException, TimeoutException {
+            try {
+                result.get(10, TimeUnit.SECONDS);
+                return null;
+            } catch (ExecutionException e) {
+                return e.getCause();
+            }
+        }
     }
 
     // ------------------------------------------------------------------ not supported

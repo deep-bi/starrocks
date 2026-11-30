@@ -114,9 +114,12 @@ public class UserDefinedWarehouse extends Warehouse implements GsonPostProcessab
     }
 
     /**
-     * Stops new compute nodes from joining. The manager calls it before it checks that the warehouse is empty.
-     * This narrows the window but does not close it: an ADD COMPUTE NODE that passed the retired check just
-     * before can still register its node after the drop.
+     * Stops new compute nodes from joining: {@link #addNodeToCNGroup} refuses them from then on.
+     *
+     * <p>For DROP WAREHOUSE the manager calls it while it holds {@link FeEnvironment#alterSystemLock()}, before it
+     * checks that the warehouse is empty. An add that got past {@code addNodeToCNGroup} before this call has finished,
+     * so the check sees its node. The manager also calls it, without that lock, when it removes the warehouse from
+     * its maps: after the drop is written to the edit log, and on replay.
      */
     void retire() {
         retired = true;

@@ -430,9 +430,18 @@ public class MultiWarehouseManager extends WarehouseManager {
                 throw WarehouseErrors.unknownWarehouse(name);
             }
             UserDefinedWarehouse warehouse = requireUserDefinedWarehouse(name, "dropped");
+            if (env.isRestoringClusterSnapshot()) {
+                throw new DdlException("Cannot drop warehouse " + name + ": this FE is restoring a cluster snapshot and"
+                        + " can still add compute nodes to it. Run DROP WAREHOUSE again when the restore has finished");
+            }
 
-            // Retire first, then check. A node that starts joining from here on is refused.
-            warehouse.retire();
+            // An add holds the FE's lock from the warehouse lookup until its node is listed. Retiring under that
+            // lock lets an add in progress finish first, so the node check below sees its node. Later adds are
+            // refused. The lock is taken inside statementLock: code that runs under it, such as addNodeToCNGroup,
+            // must never wait for statementLock.
+            synchronized (env.alterSystemLock()) {
+                warehouse.retire();
+            }
             try {
                 List<ComputeNode> nodes = env.nodesOf(warehouse.getId());
                 if (!nodes.isEmpty()) {

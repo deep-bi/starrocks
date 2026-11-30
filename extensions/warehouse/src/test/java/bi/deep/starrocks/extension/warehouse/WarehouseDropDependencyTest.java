@@ -12,6 +12,8 @@
 
 package bi.deep.starrocks.extension.warehouse;
 
+import com.starrocks.alter.AlterJobMgr;
+import com.starrocks.alter.SystemHandler;
 import com.starrocks.catalog.Database;
 import com.starrocks.catalog.MaterializedView;
 import com.starrocks.common.DdlException;
@@ -59,12 +61,17 @@ public class WarehouseDropDependencyTest {
     @BeforeEach
     public void setUp() {
         LocalMetastore metastore = new LocalMetastore(state, null, null);
+        // A real one: DROP takes the lock of the FE's ALTER SYSTEM handler, which JMockit cannot mock (a Thread).
+        AlterJobMgr alterJobs = new AlterJobMgr(null, null, new SystemHandler());
         new Expectations() {
             {
                 GlobalStateMgr.getCurrentState();
                 result = state;
                 state.getLocalMetastore();
                 result = metastore;
+                minTimes = 0;
+                state.getAlterJobMgr();
+                result = alterJobs;
                 minTimes = 0;
                 state.getRoutineLoadMgr();
                 result = loads;
