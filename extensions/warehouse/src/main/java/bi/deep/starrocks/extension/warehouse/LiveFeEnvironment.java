@@ -27,6 +27,7 @@ import com.starrocks.common.MetaNotFoundException;
 import com.starrocks.common.util.FrontendDaemon;
 import com.starrocks.common.util.concurrent.lock.LockType;
 import com.starrocks.common.util.concurrent.lock.Locker;
+import com.starrocks.lake.snapshot.RestoreClusterSnapshotMgr;
 import com.starrocks.load.routineload.RoutineLoadJob;
 import com.starrocks.metric.GaugeMetric;
 import com.starrocks.metric.Metric;
@@ -213,6 +214,17 @@ final class LiveFeEnvironment implements FeEnvironment {
             throw new DdlException("Cannot check Routine Load jobs for warehouse ID " + warehouseId, e);
         }
         return Optional.empty();
+    }
+
+    @Override
+    public Object alterSystemLock() {
+        // SystemHandler.process is synchronized, and the FE runs every ALTER SYSTEM statement through it.
+        return GlobalStateMgr.getCurrentState().getAlterJobMgr().getClusterHandler();
+    }
+
+    @Override
+    public boolean isRestoringClusterSnapshot() {
+        return RestoreClusterSnapshotMgr.isRestoring();
     }
 
     @Override
