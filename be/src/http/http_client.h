@@ -107,6 +107,9 @@ public:
         return cl;
     }
 
+    // The libcurl result of the last execute(), CURLE_OK before the first one after init().
+    CURLcode last_curl_code() const { return _last_curl_code; }
+
     long get_http_status() const {
         long code;
         curl_easy_getinfo(_curl, CURLINFO_RESPONSE_CODE, &code);
@@ -149,6 +152,7 @@ private:
     using HttpCallback = std::function<bool(const void* data, size_t length)>;
     const HttpCallback* _callback = nullptr;
     char _error_buf[CURL_ERROR_SIZE];
+    CURLcode _last_curl_code = CURLE_OK;
     curl_slist* _header_list = nullptr;
 
     // Store headers for easy management
