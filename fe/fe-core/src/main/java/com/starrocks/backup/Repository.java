@@ -576,6 +576,22 @@ public class Repository implements Writable, GsonPostProcessable {
         return st;
     }
 
+    // Every uploaded copy of remoteFilePath, whatever its checksum, and any .part of it.
+    public Status deleteUploadedCopies(String remoteFilePath) {
+        List<RemoteFile> remoteFiles = Lists.newArrayList();
+        Status st = storage.list(remoteFilePath + "*", remoteFiles);
+        if (!st.ok()) {
+            return st;
+        }
+        for (RemoteFile remoteFile : remoteFiles) {
+            st = storage.delete(replaceFileNameWithChecksumFileName(remoteFilePath, remoteFile.getName()));
+            if (!st.ok()) {
+                return st;
+            }
+        }
+        return Status.OK;
+    }
+
     // remoteFilePath must be a file(not dir) and does not contain checksum
     public Status download(String remoteFilePath, String localFilePath) {
         // 0. list to get to full name(with checksum)

@@ -297,6 +297,11 @@ public class BackupJobIncrementalTest {
             Status listRecursive(String remotePath, List<RemoteFile> result) {
                 return repoContent.listRecursive(remotePath, result);
             }
+
+            @Mock
+            Status delete(String remotePath) {
+                return Status.OK;
+            }
         };
 
         AgentTaskQueue.clearAllTasks();
