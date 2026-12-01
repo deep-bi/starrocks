@@ -144,7 +144,7 @@ Before an incremental backup writes its snapshot information, it checks that eve
 :::warning
 An incremental snapshot needs the snapshots that hold its files, which may be older than its base snapshot.
 
-- Do not delete a snapshot from the remote storage while other snapshots depend on it. The detailed output of [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md) lists the dependent snapshots of a snapshot. If a snapshot that holds files disappears during an incremental backup, the job is cancelled.
+- Do not delete a snapshot from the remote storage while other snapshots depend on it. The detailed output of [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md) lists the dependent snapshots of a snapshot. If a snapshot that holds files disappears during an incremental backup, the job is cancelled. Delete snapshots with [DROP SNAPSHOT](./DROP_SNAPSHOT.md), which refuses to delete a snapshot that others depend on.
 - Do not apply object expiration or other lifecycle rules of the object storage to the repository's path. They delete files that later incremental snapshots still use, and those snapshots can then no longer be restored.
 - Before you roll the FE back to a version without incremental backup, wait for running incremental backups to finish, or cancel them with [CANCEL BACKUP](./CANCEL_BACKUP.md). An earlier FE that takes over a running incremental backup finishes it as a full backup with only the changed partitions, and that snapshot cannot be restored.
 :::
