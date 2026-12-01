@@ -657,6 +657,46 @@ public class BackupJobIncrementalTest {
         Assertions.assertEquals(tablets(TBL2, P1, P2), Sets.newHashSet(tabletOrder(stock)));
     }
 
+    // TC-346: v3.2.8 and earlier and v3.3.0 listed each tablet's files as plain names, and wrote no format version.
+    @Test
+    public void infoWithFileNamesAsStringsReadsAsALegacyFullWithoutManifests() throws Exception {
+        BackupJob full = runBackup(fullJob("old_full", TBL2), DEFAULT_LOCAL_FILES, DEFAULT_REPORTED_FILES);
+        JSONObject json = readJson(full.getLocalJobInfoFilePath());
+        json.remove("snapshot_format_version");
+        json.remove("type");
+        Assertions.assertTrue(fileListsAsNames(json) > 0);
+        File oldInfo = new File(full.getLocalJobInfoFilePath() + ".old");
+        Files.writeString(oldInfo.toPath(), json.toString());
+
+        BackupJobInfo parsed = BackupJobInfo.fromFile(oldInfo.getAbsolutePath());
+
+        Assertions.assertFalse(parsed.isIncremental());
+        Assertions.assertEquals(BackupJobInfo.SNAPSHOT_FORMAT_VERSION_LEGACY, parsed.snapshotFormatVersion);
+        Assertions.assertEquals(tablets(TBL2, P1, P2), Sets.newHashSet(tabletOrder(parsed)));
+        forEachTablet(parsed, tablet -> Assertions.assertEquals(List.of(), tablet.files));
+    }
+
+    // Rewrites every "tablets" object below json, at any level, the old way; returns how many lists it rewrote.
+    private static int fileListsAsNames(JSONObject json) {
+        int rewritten = 0;
+        for (String key : json.keySet()) {
+            Object value = json.get(key);
+            if (!(value instanceof JSONObject)) {
+                continue;
+            }
+            JSONObject child = (JSONObject) value;
+            if (!key.equals("tablets")) {
+                rewritten += fileListsAsNames(child);
+                continue;
+            }
+            for (String tabletId : child.keySet()) {
+                child.put(tabletId, new JSONArray(List.of("__" + tabletId + "_0.dat", "__" + tabletId + ".hdr")));
+                rewritten++;
+            }
+        }
+        return rewritten;
+    }
+
     // TC-081: the job is logged after the snapshots (UPLOAD_SNAPSHOT) and after the uploads (SAVE_META). A restarted
     // FE resumes from either with only what was logged, and must still write the same manifests.
     @Test

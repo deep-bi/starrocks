@@ -146,7 +146,6 @@ An incremental snapshot needs the snapshots that hold its files, which may be ol
 
 - Do not delete a snapshot from the remote storage while other snapshots depend on it. The detailed output of [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md) lists the dependent snapshots of a snapshot. If a snapshot that holds files disappears during an incremental backup, the job is cancelled.
 - Do not apply object expiration or other lifecycle rules of the object storage to the repository's path. They delete files that later incremental snapshots still use, and those snapshots can then no longer be restored.
-- Snapshots taken by StarRocks v3.2.8 and earlier, and by v3.3.0, list their files in a format that this version does not read. They are not supported: restoring them, using them as a base, and the detailed SHOW SNAPSHOT of any snapshot in the same repository can fail. Keep them in a separate repository.
 - Before you roll the FE back to a version without incremental backup, wait for running incremental backups to finish, or cancel them with [CANCEL BACKUP](./CANCEL_BACKUP.md). An earlier FE that takes over a running incremental backup finishes it as a full backup with only the changed partitions, and that snapshot cannot be restored.
 :::
 

@@ -654,7 +654,12 @@ public class BackupJobInfo implements Writable {
             return manifest;
         }
         for (int i = 0; i < files.length(); i++) {
-            JSONObject file = files.getJSONObject(i);
+            // v3.2.8 and earlier and v3.3.0 listed plain file names. Their snapshots are full, and a full restore
+            // lists the files in the repository instead of reading a manifest.
+            JSONObject file = files.optJSONObject(i);
+            if (file == null) {
+                return Lists.newArrayList();
+            }
             manifest.add(new ManifestEntry(file.getString("file"), file.getString("holder"),
                     file.getBoolean("holder_incremental")));
         }
