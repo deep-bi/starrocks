@@ -767,6 +767,9 @@ public class BackupJob extends AbstractJob {
         if (unfinishedTaskIds.isEmpty()) {
             snapshotUploadFinishedTime = System.currentTimeMillis();
             state = BackupJobState.SAVE_META;
+            if (isIncremental()) {
+                incrementalBase.forgetManifests();
+            }
 
             // log
             globalStateMgr.getEditLog().logBackupJob(this);

@@ -81,6 +81,11 @@ public class IncrementalBase {
                 && indexIdentitiesOf(table).equals(indexIdentities.get(table.getId()));
     }
 
+    // Once the uploads finish nothing reads them, and every logged copy of the job would carry the whole base.
+    public void forgetManifests() {
+        manifests = Maps.newHashMap();
+    }
+
     // null when the base has no such tablet
     public List<ManifestEntry> getManifest(long tabletId) {
         List<ManifestEntry> manifest = manifests.get(tabletId);

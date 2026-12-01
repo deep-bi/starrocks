@@ -37,6 +37,7 @@ import com.starrocks.common.jmockit.Deencapsulation;
 import com.starrocks.common.util.concurrent.MarkedCountDownLatch;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.persist.EditLog;
+import com.starrocks.persist.gson.GsonUtils;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.LocalMetastore;
 import com.starrocks.system.SystemInfoService;
@@ -236,6 +237,35 @@ public class RestoreJobIncrementalTest {
 
         Assertions.assertEquals(RestoreJobState.DOWNLOADING, job.getState());
         Assertions.assertTrue(job.getStatus().ok(), job.getStatus().toString());
+    }
+
+    // TC-335: the manifests only serve the download tasks; the moves and a new leader resuming in COMMIT don't
+    // read them.
+    @Test
+    public void manifestsLeaveTheLoggedJobOnceTheDownloadsFinish() {
+        String md5 = "22222222222222222222222222222222";
+        RestoreJob job = downloadingJob("full", tabletId -> List.of(
+                new ManifestEntry(tabletId + "_0.dat." + md5, "full", false)));
+        Assertions.assertTrue(GsonUtils.GSON.toJson(job).contains(md5));
+
+        for (DownloadTask task : queuedDownloadTasks()) {
+            finishDownload(job, task);
+        }
+        job.run();
+
+        Assertions.assertEquals(RestoreJobState.COMMIT, job.getState());
+        Assertions.assertFalse(GsonUtils.GSON.toJson(job).contains(md5));
+    }
+
+    private static void finishDownload(RestoreJob job, DownloadTask task) {
+        TFinishTaskRequest request = new TFinishTaskRequest(new TBackend("", 0, 1), TTaskType.DOWNLOAD,
+                task.getSignature(), new TStatus(TStatusCode.OK));
+        // the BE reports the restored tablets it downloaded into, not the snapshot's tablet ids
+        com.google.common.collect.Table<Long, Long, SnapshotInfo> snapshotInfos =
+                Deencapsulation.getField(job, "snapshotInfos");
+        request.setDownloaded_tablet_ids(Lists.newArrayList(snapshotInfos.column(task.getBackendId()).keySet()));
+        Assertions.assertTrue(job.finishTabletDownloadTask(task, request));
+        AgentTaskQueue.removeTask(task.getBackendId(), TTaskType.DOWNLOAD, task.getSignature());
     }
 
     private static void failDownload(RestoreJob job, DownloadTask task, TStatusCode code, String message) {

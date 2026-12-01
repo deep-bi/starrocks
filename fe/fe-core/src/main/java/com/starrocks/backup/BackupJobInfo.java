@@ -605,6 +605,22 @@ public class BackupJobInfo implements Writable {
         }
     }
 
+    public void clearManifests() {
+        for (BackupTableInfo tableInfo : tables.values()) {
+            for (BackupPartitionInfo partitionInfo : tableInfo.partitions.values()) {
+                List<BackupIndexInfo> indexes = Lists.newArrayList(partitionInfo.indexes.values());
+                for (BackupPhysicalPartitionInfo physicalInfo : partitionInfo.subPartitions.values()) {
+                    indexes.addAll(physicalInfo.indexes.values());
+                }
+                for (BackupIndexInfo indexInfo : indexes) {
+                    for (BackupTabletInfo tabletInfo : indexInfo.tablets) {
+                        tabletInfo.files = Lists.newArrayList();
+                    }
+                }
+            }
+        }
+    }
+
     public void setManifests(Map<Long, List<ManifestEntry>> tabletManifests) {
         for (BackupTableInfo tableInfo : tables.values()) {
             for (BackupPartitionInfo partitionInfo : tableInfo.partitions.values()) {

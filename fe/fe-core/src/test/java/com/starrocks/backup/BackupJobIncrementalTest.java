@@ -689,6 +689,33 @@ public class BackupJobIncrementalTest {
         Assertions.assertEquals(writtenManifests(uninterrupted), writtenManifests(job));
     }
 
+    // TC-334: the base's manifests are needed until the uploads finish (a failover in UPLOADING rebuilds the reuse
+    // lists from them); after that, every logged copy of the job would carry the whole base for nothing.
+    @Test
+    public void baseManifestsLeaveTheLoggedJobOnceTheUploadsFinish() throws Exception {
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        BackupJob uploading = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        runUntil(uploading, BackupJobState.UPLOAD_SNAPSHOT);
+        Assertions.assertTrue(loggedBaseManifestCount(uploading) > 0);
+
+        AgentTaskQueue.clearAllTasks();
+        BackupJob job = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        runUntil(job, BackupJobState.SAVE_META);
+        Assertions.assertEquals(0, loggedBaseManifestCount(job));
+        job.run();
+        Assertions.assertEquals(BackupJobState.UPLOAD_INFO, job.getState());
+        job.run();
+        Assertions.assertEquals(BackupJobState.FINISHED, job.getState());
+        Assertions.assertEquals(0, loggedBaseManifestCount(job));
+        assertShownTypeAndBase(job, "incremental", BASE);
+    }
+
+    private static int loggedBaseManifestCount(BackupJob job) {
+        JSONObject logged = new JSONObject(GsonUtils.GSON.toJson(job, AbstractJob.class));
+        return logged.getJSONObject("incrementalBase").getJSONObject("manifests").length();
+    }
+
     // TC-087
     @Test
     public void cancelInAnyStateWritesNoInfo() throws Exception {

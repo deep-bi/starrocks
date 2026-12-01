@@ -1680,6 +1680,8 @@ public class RestoreJob extends AbstractJob {
         if (unfinishedSignatureToId.isEmpty()) {
             downloadFinishedTime = System.currentTimeMillis();
             state = RestoreJobState.COMMIT;
+            // Only the download tasks read the manifests; the moves and a new leader resuming in COMMIT don't.
+            jobInfo.clearManifests();
 
             globalStateMgr.getEditLog().logRestoreJob(this);
             LOG.info("finished to download. {}", this);
