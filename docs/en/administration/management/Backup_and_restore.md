@@ -336,7 +336,11 @@ PROPERTIES ("type" = "incremental", "base_snapshot" = "sr_hub_backup");
 
 The base snapshot must be complete, in the same repository, and taken from a database with the same name. It can itself be an incremental snapshot. For the rules on what is uploaded, see [BACKUP](../../sql-reference/sql-statements/backup_restore/BACKUP.md#incremental-backup).
 
-An incremental snapshot reads some of its files from older snapshots, so do not delete a snapshot from the remote storage while others depend on it. To check, run the detailed form of [SHOW SNAPSHOT](../../sql-reference/sql-statements/backup_restore/SHOW_SNAPSHOT.md) and read `dependents` in `Details`.
+An incremental snapshot reads some of its files from older snapshots, so do not delete a snapshot from the remote storage while others depend on it. To check, run the detailed form of [SHOW SNAPSHOT](../../sql-reference/sql-statements/backup_restore/SHOW_SNAPSHOT.md) and read `dependents` in `Details`. For the same reason, do not apply object expiration or other lifecycle rules of the object storage to the repository's path.
+
+Plan for full backups as well. Compaction rewrites data files, and a backup taken from a different replica than its base cannot reuse that tablet's files, so incremental backups upload more than the new data after either happens. A regular full backup also starts a new chain, which limits how many snapshots a restore depends on.
+
+Before you roll the FE back to a version without incremental backup, wait for running incremental backups to finish or cancel them. An earlier FE that takes over a running incremental backup finishes a snapshot that cannot be restored.
 
 ## Restore data
 

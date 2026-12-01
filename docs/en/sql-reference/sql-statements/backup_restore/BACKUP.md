@@ -134,8 +134,20 @@ What is uploaded depends on how each physical partition compares with the base s
 
 The backup is accepted but uploads every file if the base snapshot was taken from a database with a different ID, or by an FE that does not support incremental backup. In the second case, later incremental backups based on the new snapshot reuse files as usual.
 
+A file is reused only if the base snapshot has a file with the same name and content for the same tablet, so some changes upload more than the new data:
+
+- Compaction rewrites data files. After a compaction, in particular a base compaction, the files it wrote are uploaded again, even if the rows are the same.
+- Each replica of a tablet has its own files. If the backup snapshots a different replica of a tablet than the base snapshot did, for example because a BE was down or decommissioned, all files of that tablet are uploaded again.
+
+Before an incremental backup writes its snapshot information, it checks that every file it reuses is still in the repository, listing each snapshot that holds files once. If a file is missing, for example because it was deleted by hand or by a storage lifecycle rule, the job is cancelled with an error that names the file and the snapshot that should hold it. Take a full backup to start a new chain.
+
 :::warning
-An incremental snapshot needs the snapshots that hold its files, which may be older than its base snapshot. Do not delete a snapshot from the remote storage while other snapshots depend on it. The detailed output of [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md) lists the dependent snapshots of a snapshot. If a snapshot that holds files disappears during an incremental backup, the job is cancelled.
+An incremental snapshot needs the snapshots that hold its files, which may be older than its base snapshot.
+
+- Do not delete a snapshot from the remote storage while other snapshots depend on it. The detailed output of [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md) lists the dependent snapshots of a snapshot. If a snapshot that holds files disappears during an incremental backup, the job is cancelled.
+- Do not apply object expiration or other lifecycle rules of the object storage to the repository's path. They delete files that later incremental snapshots still use, and those snapshots can then no longer be restored.
+- Snapshots taken by StarRocks v3.2.8 and earlier, and by v3.3.0, list their files in a format that this version does not read. They are not supported: restoring them, using them as a base, and the detailed SHOW SNAPSHOT of any snapshot in the same repository can fail. Keep them in a separate repository.
+- Before you roll the FE back to a version without incremental backup, wait for running incremental backups to finish, or cancel them with [CANCEL BACKUP](./CANCEL_BACKUP.md). An earlier FE that takes over a running incremental backup finishes it as a full backup with only the changed partitions, and that snapshot cannot be restored.
 :::
 
 ## Examples
