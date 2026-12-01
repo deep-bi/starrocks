@@ -104,6 +104,7 @@ public class DropSnapshotAnalyzer {
                                 ErrorReport.reportSemanticException(ErrorCode.ERR_COMMON_ERROR,
                                         "Snapshot name cannot be empty");
                             }
+                            checkSnapshotNameStaysInTheRepository(snapshotName);
                             dropSnapshotStmt.addSnapshotName(snapshotName);
                         }
                     } else {
@@ -146,6 +147,7 @@ public class DropSnapshotAnalyzer {
                 if (Strings.isNullOrEmpty(snapshotName)) {
                     return false;
                 }
+                checkSnapshotNameStaysInTheRepository(snapshotName);
                 dropSnapshotStmt.setSnapshotName(snapshotName);
             } else if (slotRef.getColumnName().equalsIgnoreCase("timestamp")) {
                 if (binaryPredicate.getOp() == BinaryType.LE) {
@@ -165,6 +167,14 @@ public class DropSnapshotAnalyzer {
             }
 
             return true;
+        }
+
+        // The name becomes one path segment of a recursive delete; with a '/' it could reach outside the repository.
+        private static void checkSnapshotNameStaysInTheRepository(String snapshotName) {
+            if (snapshotName.contains("/")) {
+                ErrorReport.reportSemanticException(ErrorCode.ERR_COMMON_ERROR,
+                        "Invalid snapshot name '" + snapshotName + "': it can not contain '/'");
+            }
         }
     }
 }

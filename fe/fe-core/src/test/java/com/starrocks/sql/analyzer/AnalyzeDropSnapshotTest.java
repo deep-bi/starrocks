@@ -165,6 +165,15 @@ public class AnalyzeDropSnapshotTest {
         analyzeFail("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP IN ('2018-05-05-15-34-26');");
     }
 
+    // TC-343: the name becomes a path segment of a recursive delete, so a '/' could reach outside the repository.
+    @Test
+    public void testDropSnapshotNameWithSlashIsRefused() {
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'x/../..';", "x/../..");
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT IN ('backup1', 'x/../..');", "x/../..");
+        analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'a..b';");
+        analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT IN ('backup1', '..');");
+    }
+
     @Test
     public void testDropSnapshotRepositoryValidation() {
         // Test with valid repository
