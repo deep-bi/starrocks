@@ -744,6 +744,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
         Map<String, String> unknown = Maps.newTreeMap();
         Map<String, List<String>> dependents = repository.getDependentsOutside(targets, unknown);
+        unknown.keySet().removeIf(label -> isLeftoverOfAnEndedBackup(repository, label));
         if (!dependents.isEmpty()) {
             String list = dependents.entrySet().stream()
                     .map(entry -> "'" + entry.getKey() + "' is needed by " + String.join(", ", entry.getValue()))
@@ -759,6 +760,15 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Can not tell whether these snapshots "
                     + "depend on the ones to drop: " + list + ". Add FORCE to drop anyway");
         }
+    }
+
+    // A backup writes its __info last, so a label with none was cancelled or is still running. A cancelled one keeps
+    // its dir for good and points at nothing a restore could use; a running one may be an incremental on a target.
+    private boolean isLeftoverOfAnEndedBackup(Repository repository, String label) {
+        boolean running = dbIdToBackupOrRestoreJob.values().stream()
+                .anyMatch(job -> job instanceof BackupJob && !job.isDone() && job.getRepoId() == repository.getId()
+                        && job.getLabel().equals(label));
+        return !running && repository.checkSnapshotInfoExists(label).getErrCode() == Status.ErrCode.NOT_FOUND;
     }
 
     protected BackupMeta downloadAndDeserializeMetaInfo(BackupJobInfo jobInfo, Repository repo, RestoreStmt stmt) {

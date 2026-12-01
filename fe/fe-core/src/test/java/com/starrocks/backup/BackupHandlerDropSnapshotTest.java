@@ -47,6 +47,8 @@ public class BackupHandlerDropSnapshotTest {
     private final Map<String, List<String>> dependentsOutside = new HashMap<>();
     private final Map<String, String> unreadable = new HashMap<>();
     private final List<String> timestampMatches = new ArrayList<>();
+    // snapshot dirs with no __info at all, as a cancelled or still running backup leaves them
+    private final Set<String> withoutInfo = new HashSet<>();
 
     private BackupHandler handler;
 
@@ -81,6 +83,12 @@ public class BackupHandlerDropSnapshotTest {
             public Status findSnapshotsByTimestamp(String operator, String timestamp, List<String> matches) {
                 matches.addAll(timestampMatches);
                 return Status.OK;
+            }
+
+            @Mock
+            public Status checkSnapshotInfoExists(String label) {
+                return withoutInfo.contains(label)
+                        ? new Status(Status.ErrCode.NOT_FOUND, "no __info file for snapshot " + label) : Status.OK;
             }
 
             @Mock
@@ -155,6 +163,33 @@ public class BackupHandlerDropSnapshotTest {
         stmt.setForce(true);
         handler.dropSnapshot(stmt);
         Assertions.assertEquals(List.of("full"), deletedSnapshots);
+    }
+
+    // TC-336: a cancelled backup leaves its label's dir without __info for good; it can't be a finished dependent,
+    // so it must not block every later DROP.
+    @Test
+    public void testLeftoverOfACancelledBackupDoesNotBlockTheDrop() throws Exception {
+        unreadable.put("cancelled", "no __info file for snapshot cancelled");
+        withoutInfo.add("cancelled");
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("full");
+
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("full"), deletedSnapshots);
+    }
+
+    // TC-336: a backup still running may be an incremental on the snapshot to drop.
+    @Test
+    public void testBackupStillRunningBlocksTheDrop() throws Exception {
+        unreadable.put("running", "no __info file for snapshot running");
+        withoutInfo.add("running");
+        handler.dbIdToBackupOrRestoreJob.put(20000L,
+                new BackupJob("running", 20000, "db", null, 3600000, null, repos.get(REPO).getId()));
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("full");
+
+        assertRefused(stmt, "running");
     }
 
     private void assertRefused(DropSnapshotStmt stmt, String... expectedInMessage) throws Exception {
