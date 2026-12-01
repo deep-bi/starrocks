@@ -355,11 +355,16 @@ public class RestoreJob extends AbstractJob {
                 tabletId, task.getBackendId(), reason, this);
     }
 
-    // Tablets whose every replica either lost its snapshot dir or is on a backend dropped from the cluster.
+    // Tablets whose every replica either lost its snapshot dir or is on a backend dropped from the cluster. A tablet
+    // whose target was dropped needs no data: dropping it is how an operator gets such a job out of COMMITTING.
     private Set<Long> tabletsWithoutReplicaToHoldTheData() {
         SystemInfoService clusterInfo = globalStateMgr.getNodeMgr().getClusterInfo();
+        Set<Long> droppedTargets = droppedTargetTabletIds();
         Set<Long> tablets = Sets.newHashSet();
         for (long tabletId : lostReplicas.keySet()) {
+            if (droppedTargets.contains(tabletId)) {
+                continue;
+            }
             boolean anyLeft = snapshotInfos.row(tabletId).keySet().stream()
                     .anyMatch(backendId -> !lostReplicas.get(tabletId).contains(backendId)
                             && clusterInfo.getBackend(backendId) != null);

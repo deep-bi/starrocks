@@ -1432,6 +1432,25 @@ public class RestoreJobTest {
         Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
     }
 
+    // TC-340: the way out of TC-327 is to drop what the stuck tablet belongs to, then restore it again.
+    @Test
+    public void testDroppingTheTableOfATabletWithEverySnapshotGoneLetsTheJobFinish() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET, TBL2_TARGET);
+        failMoveTask(tasks.get(0), TStatusCode.NOT_FOUND);
+        failMoveTask(tasks.get(1), TStatusCode.NOT_FOUND);
+        finishMoveTask(tasks.get(2));
+        job.run();
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+
+        db.dropTable(CatalogMocker.TEST_TBL_NAME);
+        job.run();
+
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+        Assertions.assertEquals(OlapTableState.NORMAL,
+                ((OlapTable) db.getTable(CatalogMocker.TEST_TBL2_ID)).getState());
+    }
+
     private Replica replicaOf(long backendId) {
         return tabletOf().getReplicaByBackendId(backendId);
     }
