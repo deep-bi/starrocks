@@ -43,6 +43,10 @@ An incremental snapshot reads some of its files from older snapshots. Deleting o
 - a snapshot that is not being deleted holds pointers to files in a snapshot that is. The error names both. Delete them together in one statement, for example with `SNAPSHOT IN`, or keep the older snapshot.
 - the metadata of a snapshot that is not being deleted cannot be read, so StarRocks cannot tell whether it depends on the snapshots to delete. The error names it with the reason. A snapshot of a backup that is still running counts as unreadable. A snapshot left by a cancelled backup does not block the statement.
 
+Even with `FORCE`, the statement is rejected if a backup still running in the repository needs a snapshot to delete: the snapshot that backup is writing, or the base of an incremental backup. The backup would otherwise finish with a snapshot that cannot be restored. Wait for the backup to end, or cancel it with [CANCEL BACKUP](./CANCEL_BACKUP.md) first.
+
+A snapshot name cannot contain `/`.
+
 The check reads the metadata of every snapshot in the repository. To see the dependents of a snapshot in advance, use the detailed form of [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md).
 
 ## Examples

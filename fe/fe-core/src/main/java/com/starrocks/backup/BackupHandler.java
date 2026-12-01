@@ -669,8 +669,10 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
         tryLock();
         try {
             Status status;
+            Set<String> targets = targetsOf(repository, stmt);
+            checkNoRunningBackupNeeds(repository, targets);
             if (!stmt.isForce()) {
-                checkNothingKeptDependsOn(repository, stmt);
+                checkNothingKeptDependsOn(repository, targets);
             }
 
             if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
@@ -723,7 +725,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
     // An incremental snapshot's manifests point at files held by its base and the snapshots before it, so
     // dropping one of those leaves the incremental unrestorable. A snapshot whose __info can't be read may be
     // such an incremental too.
-    private void checkNothingKeptDependsOn(Repository repository, DropSnapshotStmt stmt) throws DdlException {
+    private Set<String> targetsOf(Repository repository, DropSnapshotStmt stmt) throws DdlException {
         Set<String> targets = Sets.newTreeSet();
         if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
             targets.add(stmt.getSnapshotName());
@@ -738,6 +740,34 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             }
             targets.addAll(matches);
         }
+        return targets;
+    }
+
+    // FORCE doesn't apply: a running backup whose own files or base files are deleted under it still finishes,
+    // and nothing would tell that its snapshot can't be restored. Its own upload dir may not exist yet, so no
+    // __info in the repository lists it as a dependent.
+    private void checkNoRunningBackupNeeds(Repository repository, Set<String> targets) throws DdlException {
+        List<String> needs = Lists.newArrayList();
+        for (AbstractJob job : dbIdToBackupOrRestoreJob.values()) {
+            if (!(job instanceof BackupJob) || job.isDone() || job.getRepoId() != repository.getId()) {
+                continue;
+            }
+            BackupJob backup = (BackupJob) job;
+            if (targets.contains(backup.getLabel())) {
+                needs.add("'" + backup.getLabel() + "' is the snapshot of running backup '" + backup.getLabel() + "'");
+            }
+            IncrementalBase base = backup.getIncrementalBase();
+            if (base != null && targets.contains(base.getLabel())) {
+                needs.add("'" + base.getLabel() + "' is the base of running backup '" + backup.getLabel() + "'");
+            }
+        }
+        if (!needs.isEmpty()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Can not drop snapshots a running backup "
+                    + "needs: " + String.join("; ", needs) + ". Wait for the backup to end, or CANCEL BACKUP first");
+        }
+    }
+
+    private void checkNothingKeptDependsOn(Repository repository, Set<String> targets) throws DdlException {
         if (targets.isEmpty()) {
             return;
         }

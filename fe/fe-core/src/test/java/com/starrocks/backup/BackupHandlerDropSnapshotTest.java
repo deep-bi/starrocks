@@ -15,6 +15,7 @@
 package com.starrocks.backup;
 
 import com.starrocks.common.DdlException;
+import com.starrocks.common.jmockit.Deencapsulation;
 import com.starrocks.sql.ast.DropSnapshotStmt;
 import mockit.Mock;
 import mockit.MockUp;
@@ -190,6 +191,68 @@ public class BackupHandlerDropSnapshotTest {
         stmt.setSnapshotName("full");
 
         assertRefused(stmt, "running");
+    }
+
+    // TC-342 (a): the running backup would finish without the files the drop deleted.
+    @Test
+    public void testRunningBackupsOwnSnapshotCanNotBeDroppedEvenWithForce() throws Exception {
+        handler.dbIdToBackupOrRestoreJob.put(20000L, runningBackup("running", null));
+        for (boolean force : new boolean[] {false, true}) {
+            DropSnapshotStmt stmt = stmt(REPO);
+            stmt.setSnapshotName("running");
+            stmt.setForce(force);
+
+            assertRefusedForARunningBackup(stmt, "running");
+        }
+    }
+
+    // TC-342 (b): an incremental that uploaded nothing yet has no dir, so no __info lists it as a dependent.
+    @Test
+    public void testBaseOfARunningIncrementalCanNotBeDroppedEvenWithForce() throws Exception {
+        handler.dbIdToBackupOrRestoreJob.put(20000L, runningBackup("inc", "full"));
+        for (boolean force : new boolean[] {false, true}) {
+            DropSnapshotStmt stmt = stmt(REPO);
+            stmt.addSnapshotName("other");
+            stmt.addSnapshotName("full");
+            stmt.setForce(force);
+
+            assertRefusedForARunningBackup(stmt, "inc", "full");
+        }
+    }
+
+    // TC-342 (c)
+    @Test
+    public void testFinishedBackupDoesNotBlockTheDropOfItsSnapshotOrBase() throws Exception {
+        BackupJob done = runningBackup("inc", "full");
+        Deencapsulation.setField(done, "state", BackupJob.BackupJobState.FINISHED);
+        handler.dbIdToBackupOrRestoreJob.put(20000L, done);
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.addSnapshotName("inc");
+        stmt.addSnapshotName("full");
+
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("inc", "full"), deletedSnapshots);
+    }
+
+    private BackupJob runningBackup(String label, String baseLabel) {
+        BackupJob job = new BackupJob(label, 20000, "db", null, 3600000, null, repos.get(REPO).getId());
+        if (baseLabel != null) {
+            IncrementalBase base = new IncrementalBase();
+            Deencapsulation.setField(base, "label", baseLabel);
+            job.setIncrementalBase(base);
+        }
+        return job;
+    }
+
+    private void assertRefusedForARunningBackup(DropSnapshotStmt stmt, String... expectedInMessage) throws Exception {
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        for (String expected : expectedInMessage) {
+            Assertions.assertTrue(e.getMessage().contains(expected), e.getMessage());
+        }
+        Assertions.assertTrue(e.getMessage().contains("CANCEL BACKUP"), e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty(), deletedSnapshots.toString());
+        Assertions.assertFalse(isSeqLockHeld());
     }
 
     private void assertRefused(DropSnapshotStmt stmt, String... expectedInMessage) throws Exception {
