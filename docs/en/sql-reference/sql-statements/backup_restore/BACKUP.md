@@ -291,6 +291,7 @@ PROPERTIES ("type" = "incremental", "base_snapshot" = "sr_hub_backup");
 
 - Performing backup and restore operations on global, database, table, and partition levels requires different privileges.
 - In each database, only one running BACKUP or RESTORE job is allowed each time. Otherwise, StarRocks returns an error.
+- Each tablet is snapshotted and uploaded by the BE of one of its replicas. If that BE goes down and does not come back, the job waits until its timeout (`timeout` property, default one day) and is then cancelled. Set a timeout that fits the size of the backup, or cancel the job with [CANCEL BACKUP](./CANCEL_BACKUP.md) and submit it again once the BE is back or has been dropped from the cluster.
 - Because BACKUP and RESTORE jobs occupy many resources of your StarRocks cluster, you can back up and restore your data while your StarRocks cluster is not heavily loaded.
 - StarRocks does not support specifying data compression algorithms for data backup.
 - Because data is backed up as snapshots, the data loaded upon snapshot generation is not included in the snapshot. Therefore, if you load data into the old cluster after the snapshot is generated and before the RESTORE job is completed, you also need to load the data into the cluster that data is restored into. It is recommended that you load data into both clusters in parallel for a period of time after the data migration is complete, and then migrate your application to the new cluster after verifying the correctness of the data and services.
