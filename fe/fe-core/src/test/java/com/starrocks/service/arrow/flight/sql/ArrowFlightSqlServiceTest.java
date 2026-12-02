@@ -19,7 +19,15 @@ import mockit.Expectations;
 import mockit.Mock;
 import mockit.MockUp;
 import mockit.Mocked;
+import org.apache.arrow.flight.ActionType;
+import org.apache.arrow.flight.FlightClient;
+import org.apache.arrow.flight.FlightProducer;
+import org.apache.arrow.flight.FlightRuntimeException;
 import org.apache.arrow.flight.FlightServer;
+import org.apache.arrow.flight.Location;
+import org.apache.arrow.flight.NoOpFlightProducer;
+import org.apache.arrow.memory.BufferAllocator;
+import org.apache.arrow.memory.RootAllocator;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
@@ -39,6 +47,7 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
@@ -50,7 +59,11 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ArrowFlightSqlServiceTest {
 
@@ -164,12 +177,112 @@ public class ArrowFlightSqlServiceTest {
         assertThrows(IllegalArgumentException.class, () -> new ArrowFlightSqlService(1234));
     }
 
-    private static void configureTls(File dir) throws Exception {
+    @Test
+    public void testBeSslWithoutClientKeyStarts(@Mocked FlightServer server, @TempDir File dir) throws Exception {
+        new MockUp<FlightServer.Builder>() {
+            @Mock
+            public FlightServer build() {
+                return server;
+            }
+        };
+        configureTls(dir);
+        Config.arrow_flight_ssl_enable = false;
+        Config.arrow_flight_be_ssl_enable = true;
+        Config.arrow_flight_ssl_private_key_path = "";
+
+        assertNotNull(ArrowFlightSqlServiceImpl.clientCertificateProblem());
+        assertDoesNotThrow(() -> new ArrowFlightSqlService(1234));
+    }
+
+    /**
+     * A server that requires client certificates, as a BE/CN with arrow_flight_ssl_require_client_auth = true
+     * does, accepts the FE client only when the FE presents its certificate. The FE offers it to BE/CN only.
+     */
+    @Test
+    public void testClientCertificateForMutualTls(@TempDir File dir) throws Exception {
+        configureTls(dir);
+        File cert = new File(Config.arrow_flight_ssl_certificate_path);
+        File key = new File(Config.arrow_flight_ssl_private_key_path);
+        ArrowFlightSqlServiceImpl impl =
+                new ArrowFlightSqlServiceImpl(null, Location.forGrpcInsecure("localhost", 1234));
+
+        // localhost matches the certificate's CN, so only the client certificate differs between the calls.
+        try (BufferAllocator allocator = new RootAllocator();
+                FlightServer server = FlightServer.builder(allocator, Location.forGrpcTls("localhost", 0),
+                                listActionsProducer())
+                        .useTls(cert, key)
+                        .useMTlsClientVerification(cert)
+                        .build()
+                        .start()) {
+            assertNull(ArrowFlightSqlServiceImpl.clientCertificateProblem());
+            try (FlightClient client = impl.buildFlightClient("localhost", server.getPort(), true, true)) {
+                assertDoesNotThrow(() -> client.listActions().forEach(action -> { }));
+            }
+
+            // A client for an FE peer offers no certificate, even with a usable key.
+            try (FlightClient client = impl.buildFlightClient("localhost", server.getPort(), true, false)) {
+                assertThrows(FlightRuntimeException.class, () -> client.listActions().forEach(action -> { }));
+            }
+
+            Config.arrow_flight_ssl_private_key_path = "";
+            assertNotNull(ArrowFlightSqlServiceImpl.clientCertificateProblem());
+            try (FlightClient client = impl.buildFlightClient("localhost", server.getPort(), true, true)) {
+                assertThrows(FlightRuntimeException.class, () -> client.listActions().forEach(action -> { }));
+            }
+        }
+    }
+
+    /**
+     * A key that does not load with the certificate file as its chain counts as no key: the FE connects without a
+     * client certificate, so a server that does not require one, such as a BE/CN without mTLS, still accepts it.
+     */
+    @Test
+    public void testUnloadableClientCertificateCountsAsNoKey(@TempDir File dir) throws Exception {
+        configureTls(dir);
+        File cert = new File(Config.arrow_flight_ssl_certificate_path);
+        File key = new File(Config.arrow_flight_ssl_private_key_path);
+        // The FE still trusts this file, but it is not a chain for the key: an unrelated certificate follows.
+        File other = new File(dir, "other.pem");
+        writePem("CERTIFICATE", selfSigned(newKeyPair(), "CN=other").getEncoded(), other);
+        File invalidChain = new File(dir, "invalid-chain.pem");
+        Files.writeString(invalidChain.toPath(), Files.readString(cert.toPath()) + Files.readString(other.toPath()));
+        Config.arrow_flight_ssl_certificate_path = invalidChain.getAbsolutePath();
+
+        String problem = ArrowFlightSqlServiceImpl.clientCertificateProblem();
+        assertNotNull(problem);
+        assertTrue(problem.contains("does not load"), problem);
+
+        ArrowFlightSqlServiceImpl impl =
+                new ArrowFlightSqlServiceImpl(null, Location.forGrpcInsecure("localhost", 1234));
+        try (BufferAllocator allocator = new RootAllocator();
+                FlightServer server = FlightServer.builder(allocator, Location.forGrpcTls("localhost", 0),
+                                listActionsProducer())
+                        .useTls(cert, key)
+                        .build()
+                        .start();
+                FlightClient client = impl.buildFlightClient("localhost", server.getPort(), true, true)) {
+            assertDoesNotThrow(() -> client.listActions().forEach(action -> { }));
+        }
+    }
+
+    private static NoOpFlightProducer listActionsProducer() {
+        return new NoOpFlightProducer() {
+            @Override
+            public void listActions(FlightProducer.CallContext context,
+                                    FlightProducer.StreamListener<ActionType> listener) {
+                listener.onCompleted();
+            }
+        };
+    }
+
+    private static KeyPair newKeyPair() throws Exception {
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
         kpg.initialize(2048, new SecureRandom());
-        KeyPair kp = kpg.generateKeyPair();
+        return kpg.generateKeyPair();
+    }
 
-        X500Name subject = new X500Name("CN=localhost");
+    private static X509Certificate selfSigned(KeyPair kp, String subjectName) throws Exception {
+        X500Name subject = new X500Name(subjectName);
         Instant now = Instant.now();
         Date notBefore = Date.from(now.minus(1, ChronoUnit.MINUTES));
         Date notAfter = Date.from(now.plus(2, ChronoUnit.DAYS));
@@ -180,8 +293,13 @@ public class ArrowFlightSqlServiceTest {
 
         ContentSigner signer = new JcaContentSignerBuilder("SHA256withRSA").build(kp.getPrivate());
         X509CertificateHolder holder = builder.build(signer);
-        X509Certificate cert = (X509Certificate) CertificateFactory.getInstance("X.509")
+        return (X509Certificate) CertificateFactory.getInstance("X.509")
                 .generateCertificate(new ByteArrayInputStream(holder.getEncoded()));
+    }
+
+    private static void configureTls(File dir) throws Exception {
+        KeyPair kp = newKeyPair();
+        X509Certificate cert = selfSigned(kp, "CN=localhost");
 
         dir.deleteOnExit();
         File certFile = new File(dir, "cert.pem");
