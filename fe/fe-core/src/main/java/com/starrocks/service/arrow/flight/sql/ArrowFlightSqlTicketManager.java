@@ -16,18 +16,23 @@ package com.starrocks.service.arrow.flight.sql;
 
 import com.google.protobuf.ByteString;
 import com.starrocks.common.AnalysisException;
+import com.starrocks.common.Config;
 import com.starrocks.common.InvalidConfException;
 import com.starrocks.common.Pair;
 import com.starrocks.common.util.DebugUtil;
 import com.starrocks.common.util.NetUtils;
 import com.starrocks.qe.GlobalVariable;
+import com.starrocks.server.GlobalStateMgr;
+import com.starrocks.service.arrow.flight.sql.session.ArrowFlightSqlSessionManager;
 import com.starrocks.system.ComputeNode;
+import com.starrocks.system.SystemInfoService;
 import com.starrocks.thrift.TUniqueId;
 import org.apache.arrow.flight.CallStatus;
 import org.apache.arrow.flight.Location;
 import org.apache.arrow.util.VisibleForTesting;
 
 import java.net.URI;
+import java.util.stream.Stream;
 
 
 /**
@@ -204,6 +209,24 @@ public class ArrowFlightSqlTicketManager {
         return ticket.getHost().equals(feUri.getHost()) && ticket.getPort() == feUri.getPort();
     }
 
+    /**
+     * Whether host:port is the Arrow Flight endpoint of a registered BE or CN. The client sends the ticket back,
+     * so the proxy connects only to cluster nodes.
+     */
+    protected boolean isRegisteredBackendEndpoint(String host, int port) {
+        SystemInfoService nodes = GlobalStateMgr.getCurrentState().getNodeMgr().getClusterInfo();
+        return Stream.concat(nodes.getBackends().stream(), nodes.getComputeNodes().stream())
+                .anyMatch(node -> node.getArrowFlightPort() == port && node.getHost().equals(host));
+    }
+
+    /**
+     * Whether host:port is the Arrow Flight endpoint of a registered FE. FEs do not record their Arrow Flight port,
+     * so this assumes every FE uses this FE's arrow_flight_port, as forwarding between FEs does.
+     */
+    protected boolean isRegisteredFrontendEndpoint(String host, int port) {
+        return port == Config.arrow_flight_port && ArrowFlightSqlSessionManager.isValidFeHost(host);
+    }
+
     public ByteString buildBETicket(TUniqueId queryId, TUniqueId fragmentInstanceId) {
         return ByteString.copyFromUtf8(
                 hexStringFromUniqueId(queryId) + BE_TICKET_DELIMITER + hexStringFromUniqueId(fragmentInstanceId));
@@ -285,7 +308,10 @@ public class ArrowFlightSqlTicketManager {
             }
         } else {
             handle = buildBETicket(queryId, rootFragmentInstanceId);
-            endpoint = Location.forGrpcInsecure(worker.getHost(), worker.getArrowFlightPort());
+            // Clients reach the BE directly, so its endpoint uses the scheme the FE uses for the BEs.
+            endpoint = Config.arrow_flight_be_ssl_enable
+                    ? Location.forGrpcTls(worker.getHost(), worker.getArrowFlightPort())
+                    : Location.forGrpcInsecure(worker.getHost(), worker.getArrowFlightPort());
         }
 
         return new Pair<>(endpoint, handle);

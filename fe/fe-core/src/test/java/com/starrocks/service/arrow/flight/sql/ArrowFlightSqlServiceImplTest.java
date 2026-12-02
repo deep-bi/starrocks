@@ -44,6 +44,7 @@ import org.apache.arrow.flight.FlightDescriptor;
 import org.apache.arrow.flight.FlightInfo;
 import org.apache.arrow.flight.FlightProducer;
 import org.apache.arrow.flight.FlightRuntimeException;
+import org.apache.arrow.flight.FlightStatusCode;
 import org.apache.arrow.flight.FlightStream;
 import org.apache.arrow.flight.Location;
 import org.apache.arrow.flight.NoOpSessionOptionValueVisitor;
@@ -91,8 +92,10 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 public class ArrowFlightSqlServiceImplTest {
@@ -154,7 +157,7 @@ public class ArrowFlightSqlServiceImplTest {
     }
 
     @BeforeEach
-    public void setUp() throws IllegalAccessException, NoSuchFieldException, InterruptedException {
+    public void setUp() throws Exception {
         sessionManager = mock(ArrowFlightSqlSessionManager.class);
         mockContext = mock(ArrowFlightSqlConnectContext.class, RETURNS_DEEP_STUBS);
         mockCallContext = mock(FlightProducer.CallContext.class);
@@ -204,6 +207,65 @@ public class ArrowFlightSqlServiceImplTest {
 
         service = new ArrowFlightSqlServiceImpl(sessionManager,
                 Location.forGrpcInsecure("localhost", 1234));
+        setFinalField(service, "ticketManager", ticketManagerWithRegisteredNodes(Location.forGrpcInsecure("localhost", 1234)));
+    }
+
+    /**
+     * The proxy connects only to registered nodes. The tests below proxy to the BE 127.0.0.1:9400 and the FE remote-fe,
+     * whose Arrow Flight port is 9408.
+     */
+    private static ArrowFlightSqlTicketManager ticketManagerWithRegisteredNodes(Location feEndpoint) {
+        return new ArrowFlightSqlTicketManager(feEndpoint) {
+            @Override
+            protected boolean isRegisteredBackendEndpoint(String host, int port) {
+                return "127.0.0.1".equals(host) && port == 9400;
+            }
+
+            @Override
+            protected boolean isRegisteredFrontendEndpoint(String host, int port) {
+                return "remote-fe".equals(host) && port == 9408;
+            }
+        };
+    }
+
+    @Test
+    public void testBETicketForUnregisteredNodeIsRejected() throws Exception {
+        Cache<String, FlightClient> mockCache = mock(Cache.class);
+        setFinalField(service, "clientCache", mockCache);
+        FlightProducer.ServerStreamListener listener = mock(FlightProducer.ServerStreamListener.class);
+
+        // Neither 10.0.0.9:9400 nor 127.0.0.1:9401 is the Arrow Flight endpoint of a registered BE or CN.
+        for (String destination : new String[] {"10.0.0.9|9400", "127.0.0.1|9401"}) {
+            FlightSql.TicketStatementQuery ticket = FlightSql.TicketStatementQuery.newBuilder()
+                    .setStatementHandle(ByteString.copyFromUtf8(
+                            "19abc7b87307530-9965dc19f22a94a8|19abc7b87307530-9965dc19f22a94a9|" + destination))
+                    .build();
+            FlightRuntimeException e = assertThrows(FlightRuntimeException.class,
+                    () -> service.getStreamStatement(ticket, mockCallContext, listener));
+            assertEquals(FlightStatusCode.INVALID_ARGUMENT, e.status().code());
+            assertEquals("Invalid ticket", e.getMessage());
+        }
+        verify(mockCache, never()).get(anyString(), any());
+        verifyNoInteractions(listener);
+    }
+
+    @Test
+    public void testFETicketForUnregisteredNodeIsRejected() throws Exception {
+        Cache<String, FlightClient> mockCache = mock(Cache.class);
+        setFinalField(service, "clientCache", mockCache);
+        FlightProducer.ServerStreamListener listener = mock(FlightProducer.ServerStreamListener.class);
+
+        // other-fe is not a registered FE, and remote-fe serves Arrow Flight on 9408 only.
+        for (String destination : new String[] {"other-fe:9408", "remote-fe:9409"}) {
+            FlightSql.TicketStatementQuery ticket = FlightSql.TicketStatementQuery.newBuilder()
+                    .setStatementHandle(ByteString.copyFromUtf8("token123|queryId|" + destination)).build();
+            FlightRuntimeException e = assertThrows(FlightRuntimeException.class,
+                    () -> service.getStreamStatement(ticket, mockCallContext, listener));
+            assertEquals(FlightStatusCode.INVALID_ARGUMENT, e.status().code());
+            assertEquals("Invalid ticket", e.getMessage());
+        }
+        verify(mockCache, never()).get(anyString(), any());
+        verifyNoInteractions(listener);
     }
 
     @Test
