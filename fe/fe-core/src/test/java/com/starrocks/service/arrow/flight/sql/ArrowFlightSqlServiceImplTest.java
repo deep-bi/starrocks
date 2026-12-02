@@ -44,6 +44,7 @@ import org.apache.arrow.flight.FlightDescriptor;
 import org.apache.arrow.flight.FlightInfo;
 import org.apache.arrow.flight.FlightProducer;
 import org.apache.arrow.flight.FlightRuntimeException;
+import org.apache.arrow.flight.FlightStatusCode;
 import org.apache.arrow.flight.FlightStream;
 import org.apache.arrow.flight.Location;
 import org.apache.arrow.flight.NoOpSessionOptionValueVisitor;
@@ -91,8 +92,10 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 public class ArrowFlightSqlServiceImplTest {
@@ -154,7 +157,7 @@ public class ArrowFlightSqlServiceImplTest {
     }
 
     @BeforeEach
-    public void setUp() throws IllegalAccessException, NoSuchFieldException, InterruptedException {
+    public void setUp() throws Exception {
         sessionManager = mock(ArrowFlightSqlSessionManager.class);
         mockContext = mock(ArrowFlightSqlConnectContext.class, RETURNS_DEEP_STUBS);
         mockCallContext = mock(FlightProducer.CallContext.class);
@@ -204,6 +207,118 @@ public class ArrowFlightSqlServiceImplTest {
 
         service = new ArrowFlightSqlServiceImpl(sessionManager,
                 Location.forGrpcInsecure("localhost", 1234));
+        setFinalField(service, "ticketManager", ticketManagerWithRegisteredNodes(Location.forGrpcInsecure("localhost", 1234)));
+    }
+
+    /**
+     * The proxy connects only to registered nodes. The tests below proxy to the BE 127.0.0.1:9400 and the FE remote-fe.
+     */
+    private static ArrowFlightSqlTicketManager ticketManagerWithRegisteredNodes(Location feEndpoint) {
+        return new ArrowFlightSqlTicketManager(feEndpoint) {
+            @Override
+            protected boolean isRegisteredBackendEndpoint(String host, int port) {
+                return "127.0.0.1".equals(host) && port == 9400;
+            }
+
+            @Override
+            protected boolean isRegisteredFrontendHost(String host) {
+                return "remote-fe".equals(host);
+            }
+        };
+    }
+
+    @Test
+    public void testBETicketForUnregisteredNodeIsRejected() throws Exception {
+        Cache<String, FlightClient> mockCache = mock(Cache.class);
+        setFinalField(service, "clientCache", mockCache);
+        FlightProducer.ServerStreamListener listener = mock(FlightProducer.ServerStreamListener.class);
+
+        // Neither 10.0.0.9:9400 nor 127.0.0.1:9401 is the Arrow Flight endpoint of a registered BE or CN.
+        for (String destination : new String[] {"10.0.0.9|9400", "127.0.0.1|9401"}) {
+            FlightSql.TicketStatementQuery ticket = FlightSql.TicketStatementQuery.newBuilder()
+                    .setStatementHandle(ByteString.copyFromUtf8(
+                            "19abc7b87307530-9965dc19f22a94a8|19abc7b87307530-9965dc19f22a94a9|" + destination))
+                    .build();
+            FlightRuntimeException e = assertThrows(FlightRuntimeException.class,
+                    () -> service.getStreamStatement(ticket, mockCallContext, listener));
+            assertEquals(FlightStatusCode.INVALID_ARGUMENT, e.status().code());
+            assertEquals("Invalid ticket", e.getMessage());
+        }
+        verify(mockCache, never()).get(anyString(), any());
+        verifyNoInteractions(listener);
+    }
+
+    @Test
+    public void testFETicketForUnregisteredNodeIsRejected() throws Exception {
+        Cache<String, FlightClient> mockCache = mock(Cache.class);
+        setFinalField(service, "clientCache", mockCache);
+        FlightProducer.ServerStreamListener listener = mock(FlightProducer.ServerStreamListener.class);
+
+        // other-fe is not a registered FE.
+        FlightSql.TicketStatementQuery ticket = FlightSql.TicketStatementQuery.newBuilder()
+                .setStatementHandle(ByteString.copyFromUtf8("token123|queryId|other-fe:9408")).build();
+        FlightRuntimeException e = assertThrows(FlightRuntimeException.class,
+                () -> service.getStreamStatement(ticket, mockCallContext, listener));
+        assertEquals(FlightStatusCode.INVALID_ARGUMENT, e.status().code());
+        assertEquals("Invalid ticket", e.getMessage());
+        verify(mockCache, never()).get(anyString(), any());
+        verifyNoInteractions(listener);
+    }
+
+    @Test
+    public void testFETicketForBEPortKeepsBEClient() throws Exception {
+        // 127.0.0.1 runs an FE without TLS and the BE 127.0.0.1:9400 with TLS. An FE ticket that names the BE's port passes
+        // the FE host check, and the client built for it must not serve the BE's reads.
+        FlightClient feClient = mock(FlightClient.class);
+        FlightClient beClient = mock(FlightClient.class);
+        ArrowFlightSqlServiceImpl colocated = new ArrowFlightSqlServiceImpl(sessionManager,
+                Location.forGrpcInsecure("localhost", 1234)) {
+            @Override
+            protected ArrowFlightSqlTicketManager createTicketManager(Location feEndpoint) {
+                return new ArrowFlightSqlTicketManager(feEndpoint) {
+                    @Override
+                    protected boolean isRegisteredBackendEndpoint(String host, int port) {
+                        return "127.0.0.1".equals(host) && port == 9400;
+                    }
+
+                    @Override
+                    protected boolean isRegisteredFrontendHost(String host) {
+                        return "127.0.0.1".equals(host);
+                    }
+                };
+            }
+
+            @Override
+            FlightClient createClient(String host, int port, boolean peerIsFe) {
+                return peerIsFe ? feClient : beClient;
+            }
+        };
+        // The BE refuses the FE client, which uses no TLS.
+        FlightStream refused = mock(FlightStream.class);
+        when(refused.getRoot()).thenThrow(new RuntimeException("UNAVAILABLE: Network closed for unknown reason"));
+        when(feClient.getStream(any(Ticket.class), any())).thenReturn(refused);
+        FlightStream beStream = mock(FlightStream.class);
+        when(beStream.getRoot()).thenReturn(mock(VectorSchemaRoot.class));
+        when(beClient.getStream(any(Ticket.class))).thenReturn(beStream);
+
+        Config.arrow_flight_be_ssl_enable = true;
+        try {
+            FlightProducer.ServerStreamListener feListener = mock(FlightProducer.ServerStreamListener.class);
+            colocated.getStreamStatement(FlightSql.TicketStatementQuery.newBuilder()
+                    .setStatementHandle(ByteString.copyFromUtf8("token123|queryId|127.0.0.1:9400")).build(),
+                    mockCallContext, feListener);
+            verify(feListener).error(any());
+
+            FlightProducer.ServerStreamListener beListener = mock(FlightProducer.ServerStreamListener.class);
+            colocated.getStreamStatement(FlightSql.TicketStatementQuery.newBuilder()
+                    .setStatementHandle(ByteString.copyFromUtf8(
+                            "19abc7b87307530-9965dc19f22a94a8|19abc7b87307530-9965dc19f22a94a9|127.0.0.1|9400")).build(),
+                    mockCallContext, beListener);
+            verify(beClient).getStream(any(Ticket.class));
+            verify(beListener).completed();
+        } finally {
+            Config.arrow_flight_be_ssl_enable = false;
+        }
     }
 
     @Test

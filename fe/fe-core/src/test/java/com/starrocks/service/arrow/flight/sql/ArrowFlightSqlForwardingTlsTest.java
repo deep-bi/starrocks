@@ -74,6 +74,22 @@ public class ArrowFlightSqlForwardingTlsTest {
         protected boolean isProxyEnabled() {
             return true;
         }
+
+        // The stand-in FE is a registered FE, and localhost also runs a registered BE, on any port
+        @Override
+        protected ArrowFlightSqlTicketManager createTicketManager(Location feEndpoint) {
+            return new ArrowFlightSqlTicketManager(feEndpoint) {
+                @Override
+                protected boolean isRegisteredBackendEndpoint(String host, int port) {
+                    return "localhost".equals(host);
+                }
+
+                @Override
+                protected boolean isRegisteredFrontendHost(String host) {
+                    return "localhost".equals(host);
+                }
+            };
+        }
     }
 
     @TempDir

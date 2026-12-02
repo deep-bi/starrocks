@@ -146,6 +146,8 @@ In both FE configuration file **fe.conf** and BE configuration file **be.conf**,
 
 You must set different `arrow_flight_port` for FE and BE.
 
+Set the same `arrow_flight_port` on every FE. With the Arrow Flight proxy enabled (the default), an FE that receives a request for a session opened on another FE forwards the request to that FE's host on the port from its own **fe.conf**, so the request fails when the FEs use different ports.
+
 :::
 
 Example:
@@ -186,6 +188,7 @@ SET GLOBAL arrow_flight_proxy = 'grpcs://your-proxy-hostname:port';
 - **`arrow_flight_proxy` accepts only `hostname:port`, `grpc://hostname:port`, or `grpcs://hostname:port`.** This is a separate, StarRocks-specific format from the `grpc+tls://` scheme used for client connection URIs (see [Enable TLS](#enable-tls-optional)). `grpc+tls://` is **not** accepted here and will fail with `Expected format 'hostname:port' or 'grpcs://hostname:port'`. Use `grpcs://`, not `grpc+tls://`, to point the proxy at a TLS-enabled endpoint.
 - **Important**: The `arrow_flight_proxy` and `arrow_flight_proxy_enabled` settings should be configured globally using `SET GLOBAL`. Session-level settings are not supported.
 - **Session restart required**: Changing the proxy settings only affects new sessions. Existing Arrow Flight SQL sessions will continue using their original settings until they reconnect.
+- With the proxy disabled, clients read results directly from the BEs and CNs. The FE returns their endpoints with the `grpc+tls://` scheme if `arrow_flight_be_ssl_enable` is `true`, and with `grpc+tcp://` otherwise. Clients must trust the CA that signed the BE and CN certificates. If the BEs and CNs require client certificates, each client needs its own certificate, signed by a CA in the `arrow_flight_ssl_ca_cert_file` of the BE or CN.
 
 :::
 
@@ -235,6 +238,15 @@ To enable TLS for the Arrow Flight SQL server of a BE or CN, set the following i
 | `arrow_flight_ssl_require_client_auth` | `false` | Whether to require client certificates (mutual TLS). If it is `true`, `arrow_flight_ssl_ca_cert_file` must be set. |
 
 Then set `arrow_flight_be_ssl_enable` to `true` in **fe.conf**, so that the FE connects to the BEs and CNs over TLS. This item is independent of `arrow_flight_ssl_enable` in **fe.conf**, which covers only the connections to an FE. All BEs and CNs must use the same setting. If `arrow_flight_be_ssl_enable` doesn't match it, or the FE doesn't trust their certificates, the FE can't read results from them.
+
+The FE presents the certificate in its `arrow_flight_ssl_cert_file` as a client certificate on every TLS connection to a BE or CN, if the file loads with the key in `arrow_flight_ssl_key_file`. This lets you set `arrow_flight_ssl_require_client_auth` to `true` on the BEs and CNs. Then only the FEs, and the clients with a certificate signed by a CA in the `arrow_flight_ssl_ca_cert_file` of the BE or CN, can read results from its Arrow Flight port. With `arrow_flight_ssl_enable` set to `false` in **fe.conf**, the key is optional. If it is not set, can't be read, or doesn't load with the certificate file, the FE starts, logs a warning and sends no client certificate, and a BE or CN that requires one rejects its connections.
+
+The certificates must meet these requirements:
+
+- The FE certificate must allow client authentication: its Extended Key Usage must include `clientAuth`, or it must have no Extended Key Usage extension. Add the CA that signed it to `arrow_flight_ssl_ca_cert_file` on every BE and CN.
+- The `arrow_flight_ssl_cert_file` of the FE must be a valid chain: first the FE certificate that matches `arrow_flight_ssl_key_file`, then the CA certificates that signed it, each certificate signed by the next one.
+- The BE and CN certificates must be signed by a CA in the `arrow_flight_ssl_ca_cert_file` of the FE or, if that item is empty, by a CA in the chain of its `arrow_flight_ssl_cert_file`.
+- Each BE and CN certificate must cover the host name or IP address that the BE or CN was added with, because the FE and the clients that connect directly verify the host name.
 
 #### Establish connection
 

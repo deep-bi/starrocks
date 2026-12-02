@@ -187,7 +187,7 @@ public final class ArrowFlightSqlTlsConfig {
         return pem.toString().getBytes(StandardCharsets.US_ASCII);
     }
 
-    private static byte[] pem(String type, byte[] der) {
+    static byte[] pem(String type, byte[] der) {
         return ("-----BEGIN " + type + "-----\n"
                 + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(der)
                 + "\n-----END " + type + "-----\n").getBytes(StandardCharsets.US_ASCII);

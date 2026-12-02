@@ -146,6 +146,8 @@ FE設定ファイル**fe.conf**およびBE設定ファイル**be.conf**の両方
 
 FEとBEには異なる`arrow_flight_port`を設定する必要があります。
 
+すべての FE に同じ `arrow_flight_port` を設定してください。Arrow Flight プロキシが有効な場合（デフォルト）、別の FE で開かれたセッションに対するリクエストを受信した FE は、自身の **fe.conf** のポートを使用して、そのリクエストを該当する FE のホストに転送します。そのため、FE ごとにポートが異なるとリクエストは失敗します。
+
 :::
 
 例：
@@ -182,6 +184,7 @@ SET GLOBAL arrow_flight_proxy = 'your-proxy-hostname:Port';
 - `arrow_flight_proxy` が空の場合、チケットはクライアントが最初に接続したFEノードを経由して自動的にルーティングされます。
 - **重要**: `arrow_flight_proxy` および `arrow_flight_proxy_enabled` の設定は、`SET GLOBAL` を使用してグローバルに設定する必要があります。セッションレベルの設定はサポートされていません。
 - **セッションの再起動が必要**: プロキシ設定の変更は新しいセッションにのみ影響します。既存のArrow Flight SQLセッションは、再接続するまで元の設定を使用し続けます。
+- プロキシが無効な場合、クライアントは BE と CN から結果を直接読み取ります。`arrow_flight_be_ssl_enable` が `true` の場合、FE はそれらのエンドポイントを `grpc+tls://` スキームで返し、それ以外の場合は `grpc+tcp://` で返します。クライアントは、BE と CN の証明書に署名した CA を信頼する必要があります。BE と CN がクライアント証明書を要求する場合、各クライアントには、BE または CN の `arrow_flight_ssl_ca_cert_file` に含まれる CA によって署名された独自の証明書が必要です。
 
 :::
 
@@ -231,6 +234,15 @@ BE または CN の Arrow Flight SQL サーバーで TLS を有効にするに�
 | `arrow_flight_ssl_require_client_auth` | `false` | クライアント証明書を要求するかどうか（相互 TLS）。`true` の場合は、`arrow_flight_ssl_ca_cert_file` を設定する必要があります。 |
 
 次に、FE が BE と CN に TLS で接続するように、**fe.conf** で `arrow_flight_be_ssl_enable` を `true` に設定します。この項目は、FE への接続だけを対象とする **fe.conf** の `arrow_flight_ssl_enable` とは独立しています。すべての BE と CN で同じ設定を使用する必要があります。`arrow_flight_be_ssl_enable` がその設定と一致しない場合、または FE が BE と CN の証明書を信頼していない場合、FE はそれらから結果を読み取れません。
+
+FE の `arrow_flight_ssl_cert_file` が `arrow_flight_ssl_key_file` の秘密鍵と組み合わせて読み込める場合、FE は BE または CN への TLS 接続ごとに、その証明書をクライアント証明書として提示します。これにより、BE と CN で `arrow_flight_ssl_require_client_auth` を `true` に設定できます。その場合、FE と、BE または CN の `arrow_flight_ssl_ca_cert_file` に含まれる CA によって署名された証明書を持つクライアントだけが、その Arrow Flight ポートから結果を読み取れます。**fe.conf** の `arrow_flight_ssl_enable` が `false` の場合、秘密鍵は省略できます。秘密鍵が設定されていない、読み取れない、または証明書ファイルと組み合わせて読み込めない場合、FE は起動して警告をログに記録し、クライアント証明書を送信しません。クライアント証明書を要求する BE または CN は、その接続を拒否します。
+
+証明書は次の要件を満たす必要があります。
+
+- FE の証明書は、クライアント認証を許可している必要があります。Extended Key Usage に `clientAuth` が含まれているか、Extended Key Usage 拡張がない必要があります。この証明書に署名した CA を、すべての BE と CN の `arrow_flight_ssl_ca_cert_file` に追加してください。
+- FE の `arrow_flight_ssl_cert_file` は有効なチェーンである必要があります。最初に `arrow_flight_ssl_key_file` と一致する FE の証明書、次にそれに署名した CA 証明書を置き、各証明書は次の証明書によって署名されている必要があります。
+- BE と CN の証明書は、FE の `arrow_flight_ssl_ca_cert_file` に含まれる CA によって署名されている必要があります。この項目が空の場合は、`arrow_flight_ssl_cert_file` のチェーンに含まれる CA によって署名されている必要があります。
+- 各 BE と CN の証明書は、その BE または CN を追加したときのホスト名または IP アドレスに対して有効である必要があります。FE と直接接続するクライアントがホスト名を検証するためです。
 
 #### 接続を確立する
 

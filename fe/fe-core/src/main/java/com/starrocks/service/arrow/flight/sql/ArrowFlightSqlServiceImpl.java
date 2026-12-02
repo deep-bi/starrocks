@@ -50,6 +50,7 @@ import org.apache.arrow.flight.FlightConstants;
 import org.apache.arrow.flight.FlightDescriptor;
 import org.apache.arrow.flight.FlightEndpoint;
 import org.apache.arrow.flight.FlightInfo;
+import org.apache.arrow.flight.FlightRuntimeException;
 import org.apache.arrow.flight.FlightStream;
 import org.apache.arrow.flight.Location;
 import org.apache.arrow.flight.NoOpSessionOptionValueVisitor;
@@ -575,6 +576,9 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
      */
     private void getStreamResultFromBE(ArrowFlightSqlTicketManager.ParsedTicket ticket,
                                         ServerStreamListener listener) {
+        if (!ticketManager.isRegisteredBackendEndpoint(ticket.getHost(), ticket.getPort())) {
+            throw rejectTicket("BE or CN", ticket);
+        }
         ByteString ticketHandle = ticketManager.buildBETicket(ticket.getQueryId(), ticket.getFragmentInstanceId());
         // bearerToken is null for BE connections because the queryId in the ticket serves as the validation token
         getStreamResultFromRemoteNode(ticket.getHost(), ticket.getPort(), ticketHandle, null, "BE", listener);
@@ -589,9 +593,20 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
             return;
         }
 
+        if (!ticketManager.isRegisteredFrontendHost(ticket.getHost())) {
+            throw rejectTicket("FE", ticket);
+        }
         String uuid = extractUuidFromToken(bearerToken);
         ByteString ticketHandle = ByteString.copyFromUtf8(uuid + "|" + ticket.getQueryId());
         getStreamResultFromRemoteNode(ticket.getHost(), ticket.getPort(), ticketHandle, bearerToken, "FE", listener);
+    }
+
+    // The client sends the ticket back, so a destination that is not a cluster node is refused before any connection.
+    // The reply names no host or port.
+    private static FlightRuntimeException rejectTicket(String nodeType, ArrowFlightSqlTicketManager.ParsedTicket ticket) {
+        LOG.warn("[ARROW] Rejected a ticket for {}:{}, which is not the Arrow Flight endpoint of a registered {}",
+                ticket.getHost().replaceAll("\\p{Cntrl}", "?"), ticket.getPort(), nodeType);
+        return CallStatus.INVALID_ARGUMENT.withDescription("Invalid ticket").toRuntimeException();
     }
 
     private void getStreamResultFromRemoteNode(String host, int port,

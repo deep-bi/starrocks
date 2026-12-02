@@ -902,7 +902,7 @@ ADMIN SET FRONTEND CONFIG ("key" = "value");
 - タイプ：Boolean
 - 単位：-
 - 変更可能：No
-- 説明：FE が BE と CN の結果をクライアントに転送するときに、それらの Arrow Flight サーバーに TLS で接続するかどうか。**be.conf** の `arrow_flight_ssl_enable` が `true` の場合は、この項目を `true` に設定します。FE の `arrow_flight_ssl_enable` には依存しません。`arrow_flight_ssl_ca_cert_file` または `arrow_flight_ssl_cert_file` が必要です。FE は、このうち最初に設定されているファイルを使用して BE を検証し、そのファイルが存在しない場合は起動しません。変更後は FE の再起動が必要です。
+- 説明：FE が BE と CN の結果をクライアントに転送するときに、それらの Arrow Flight サーバーに TLS で接続するかどうか。**be.conf** の `arrow_flight_ssl_enable` が `true` の場合は、この項目を `true` に設定します。FE の `arrow_flight_ssl_enable` には依存しません。`arrow_flight_ssl_ca_cert_file` または `arrow_flight_ssl_cert_file` が必要です。FE は、このうち最初に設定されているファイルを使用して BE を検証し、そのファイルが存在しない場合は起動しません。`arrow_flight_ssl_cert_file` が `arrow_flight_ssl_key_file` と組み合わせて読み込める場合、FE はそれを自身のクライアント証明書として提示します。プロキシが無効な場合、クライアントに返される BE と CN のエンドポイントは `grpc+tls` を使用します。変更後は FE の再起動が必要です。
 - 導入時期：3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### `brpc_idle_wait_max_time`

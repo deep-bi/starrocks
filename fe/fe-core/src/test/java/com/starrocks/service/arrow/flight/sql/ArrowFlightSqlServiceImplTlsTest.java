@@ -27,13 +27,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 import static com.starrocks.service.arrow.flight.sql.ArrowFlightTestSupport.ping;
 import static com.starrocks.service.arrow.flight.sql.ArrowFlightTestSupport.startPingServer;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -56,6 +62,7 @@ public class ArrowFlightSqlServiceImplTlsTest {
     public void tearDown() {
         Config.arrow_flight_be_ssl_enable = false;
         Config.arrow_flight_ssl_cert_file = "";
+        Config.arrow_flight_ssl_key_file = "";
         Config.arrow_flight_ssl_ca_cert_file = "";
         allocator.close();
     }
@@ -165,6 +172,82 @@ public class ArrowFlightSqlServiceImplTlsTest {
             assertNotEquals(service.clientKey("host", 9400, true), service.clientKey("host", 9400, false));
         } finally {
             service.close();
+        }
+    }
+
+    // A BE with arrow_flight_ssl_require_client_auth = true accepts this FE only if the FE presents its certificate
+    @Test
+    public void testClientCertificateForBe() throws Exception {
+        ArrowFlightTestSupport.PemFiles pem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "node");
+        ArrowFlightSqlTlsConfig mutual = new ArrowFlightSqlTlsConfig(
+                pem.cert.toString(), pem.key.toString(), pem.cert.toString(), true);
+        Config.arrow_flight_ssl_cert_file = pem.cert.toString();
+        Config.arrow_flight_ssl_key_file = pem.key.toString();
+
+        try (FlightServer be = startPingServer(allocator, mutual)) {
+            assertNull(ArrowFlightSqlBackendTls.clientCertificateProblem());
+            try (FlightClient client = ArrowFlightSqlBackendTls.newClient(allocator, "localhost", be.getPort())) {
+                assertEquals("pong", ping(client));
+            }
+
+            // the key may be in PKCS#1 too, as for the server of the FE
+            Config.arrow_flight_ssl_key_file =
+                    ArrowFlightTestSupport.writePkcs1Key(pem, tempDir.resolve("pkcs1.key")).toString();
+            assertNull(ArrowFlightSqlBackendTls.clientCertificateProblem());
+            try (FlightClient client = ArrowFlightSqlBackendTls.newClient(allocator, "localhost", be.getPort())) {
+                assertEquals("pong", ping(client));
+            }
+
+            // without a key the FE starts, and connects without a client certificate
+            Config.arrow_flight_ssl_key_file = "";
+            assertNotNull(ArrowFlightSqlBackendTls.clientCertificateProblem());
+            assertDoesNotThrow(ArrowFlightSqlBackendTls::checkConfig);
+            try (FlightClient client = ArrowFlightSqlBackendTls.newClient(allocator, "localhost", be.getPort())) {
+                assertThrows(FlightRuntimeException.class, () -> ping(client));
+            }
+        }
+    }
+
+    // A key that does not load with the certificate file as its chain counts as no key, so a BE that requires no client
+    // certificate still accepts the FE
+    @Test
+    public void testUnloadableClientCertificateCountsAsNoKey() throws Exception {
+        ArrowFlightTestSupport.PemFiles pem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "node");
+        ArrowFlightTestSupport.PemFiles other = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "other");
+        // the FE trusts the BE's certificate in this file, but the file is not a chain: an unrelated certificate follows
+        Path invalidChain = tempDir.resolve("invalid-chain.pem");
+        Files.writeString(invalidChain, Files.readString(pem.cert) + Files.readString(other.cert));
+        Config.arrow_flight_ssl_cert_file = invalidChain.toString();
+        Config.arrow_flight_ssl_key_file = pem.key.toString();
+
+        String problem = ArrowFlightSqlBackendTls.clientCertificateProblem();
+        assertNotNull(problem);
+        assertTrue(problem.contains("does not load"), problem);
+        try (FlightServer be = startPingServer(allocator,
+                new ArrowFlightSqlTlsConfig(pem.cert.toString(), pem.key.toString(), "", false));
+                FlightClient client = ArrowFlightSqlBackendTls.newClient(allocator, "localhost", be.getPort())) {
+            assertEquals("pong", ping(client));
+        }
+    }
+
+    // The files are read for every new connection, so the FE needs no restart after they are replaced
+    @Test
+    public void testReplacedFilesAreUsedForNewConnections() throws Exception {
+        ArrowFlightTestSupport.PemFiles oldPem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "old");
+        ArrowFlightTestSupport.PemFiles newPem = ArrowFlightTestSupport.generateSelfSignedCertificate(tempDir, "new");
+        Path trusted = tempDir.resolve("trusted.crt");
+        Files.copy(oldPem.cert, trusted);
+        Config.arrow_flight_ssl_cert_file = trusted.toString();
+
+        try (FlightServer be = startPingServer(allocator,
+                new ArrowFlightSqlTlsConfig(newPem.cert.toString(), newPem.key.toString(), "", false))) {
+            try (FlightClient client = ArrowFlightSqlBackendTls.newClient(allocator, "localhost", be.getPort())) {
+                assertThrows(FlightRuntimeException.class, () -> ping(client));
+            }
+            Files.copy(newPem.cert, trusted, StandardCopyOption.REPLACE_EXISTING);
+            try (FlightClient client = ArrowFlightSqlBackendTls.newClient(allocator, "localhost", be.getPort())) {
+                assertEquals("pong", ping(client));
+            }
         }
     }
 }

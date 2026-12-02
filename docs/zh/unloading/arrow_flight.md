@@ -146,6 +146,8 @@ import time               # Optional: for measuring SQL execution time
 
 FE 和 BE 必须设置不同的 `arrow_flight_port`。
 
+请在每个 FE 上设置相同的 `arrow_flight_port`。启用 Arrow Flight 代理时（默认启用），如果 FE 收到的请求属于在另一个 FE 上打开的会话，它会使用自身 **fe.conf** 中的端口将请求转发到该 FE 的主机，因此当各 FE 使用不同端口时，请求会失败。
+
 :::
 
 示例：
@@ -182,6 +184,7 @@ SET GLOBAL arrow_flight_proxy = 'your-proxy-hostname:Port';
 - 当 `arrow_flight_proxy` 为空时，票据将自动通过客户端最初连接的 FE 节点进行路由。
 - **重要**：`arrow_flight_proxy` 和 `arrow_flight_proxy_enabled` 设置应使用 `SET GLOBAL` 进行全局配置。不支持会话级别的设置。
 - **需要重启会话**：更改代理设置仅影响新会话。现有的 Arrow Flight SQL 会话将继续使用其原始设置，直到重新连接。
+- 禁用代理时，客户端直接从 BE 和 CN 读取结果。如果 `arrow_flight_be_ssl_enable` 为 `true`，FE 返回的 endpoint 使用 `grpc+tls://`，否则使用 `grpc+tcp://`。客户端必须信任签发 BE 和 CN 证书的 CA。如果 BE 和 CN 要求客户端证书，每个客户端都需要自己的证书，且该证书由 BE 或 CN 的 `arrow_flight_ssl_ca_cert_file` 中的某个 CA 签发。
 
 :::
 
@@ -231,6 +234,15 @@ arrow_flight_ssl_key_file = /path/to/server.key
 | `arrow_flight_ssl_require_client_auth` | `false` | 是否要求客户端提供证书（双向 TLS）。如果为 `true`，必须设置 `arrow_flight_ssl_ca_cert_file`。 |
 
 然后在 **fe.conf** 中将 `arrow_flight_be_ssl_enable` 设置为 `true`，使 FE 通过 TLS 连接 BE 和 CN。该配置项独立于 **fe.conf** 中的 `arrow_flight_ssl_enable`，后者仅覆盖到 FE 的连接。所有 BE 和 CN 必须使用相同的设置。如果 `arrow_flight_be_ssl_enable` 与该设置不一致，或者 FE 不信任它们的证书，FE 将无法从它们读取结果。
+
+如果 FE 的 `arrow_flight_ssl_cert_file` 能与 `arrow_flight_ssl_key_file` 中的私钥一起加载，FE 会在到 BE 或 CN 的每个 TLS 连接上将该证书作为客户端证书出示。因此，您可以在 BE 和 CN 上将 `arrow_flight_ssl_require_client_auth` 设置为 `true`。此时，只有 FE 以及持有由 BE 或 CN 的 `arrow_flight_ssl_ca_cert_file` 中某个 CA 签发的证书的客户端，才能从其 Arrow Flight 端口读取结果。当 **fe.conf** 中的 `arrow_flight_ssl_enable` 为 `false` 时，私钥是可选的。如果未设置私钥、私钥无法读取或无法与证书文件一起加载，FE 仍会启动，记录一条警告日志，并且不发送客户端证书，要求客户端证书的 BE 或 CN 会拒绝其连接。
+
+证书必须满足以下要求：
+
+- FE 证书必须允许客户端认证：其 Extended Key Usage 必须包含 `clientAuth`，或者证书没有 Extended Key Usage 扩展。请将签发该证书的 CA 添加到每个 BE 和 CN 的 `arrow_flight_ssl_ca_cert_file` 中。
+- FE 的 `arrow_flight_ssl_cert_file` 必须是有效的证书链：首先是与 `arrow_flight_ssl_key_file` 匹配的 FE 证书，然后是签发它的 CA 证书，每个证书都由下一个证书签发。
+- BE 和 CN 的证书必须由 FE 的 `arrow_flight_ssl_ca_cert_file` 中的某个 CA 签发；如果该配置项为空，则必须由 `arrow_flight_ssl_cert_file` 证书链中的某个 CA 签发。
+- 每个 BE 和 CN 的证书必须对添加该 BE 或 CN 时使用的主机名或 IP 地址有效，因为 FE 和直接连接的客户端会验证主机名。
 
 #### 建立连接
 

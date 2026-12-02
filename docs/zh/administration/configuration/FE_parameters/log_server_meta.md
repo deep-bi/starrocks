@@ -910,7 +910,7 @@ ADMIN SET FRONTEND CONFIG ("key" = "value");
 - 类型: Boolean
 - 单位: -
 - 是否可变: No
-- 描述: FE 将 BE 和 CN 的结果转发给客户端时，是否通过 TLS 连接它们的 Arrow Flight 服务。如果 **be.conf** 中的 `arrow_flight_ssl_enable` 为 `true`，请将该配置项设置为 `true`。该配置项不依赖 FE 的 `arrow_flight_ssl_enable`。需要设置 `arrow_flight_ssl_ca_cert_file` 或 `arrow_flight_ssl_cert_file`：FE 使用其中第一个已设置的文件验证 BE，如果该文件不存在，FE 将无法启动。修改后需要重启 FE。
+- 描述: FE 将 BE 和 CN 的结果转发给客户端时，是否通过 TLS 连接它们的 Arrow Flight 服务。如果 **be.conf** 中的 `arrow_flight_ssl_enable` 为 `true`，请将该配置项设置为 `true`。该配置项不依赖 FE 的 `arrow_flight_ssl_enable`。需要设置 `arrow_flight_ssl_ca_cert_file` 或 `arrow_flight_ssl_cert_file`：FE 使用其中第一个已设置的文件验证 BE，如果该文件不存在，FE 将无法启动。如果 `arrow_flight_ssl_cert_file` 能与 `arrow_flight_ssl_key_file` 一起加载，FE 会将其作为自己的客户端证书出示。禁用代理时，返回给客户端的 BE 和 CN endpoint 使用 `grpc+tls`。修改后需要重启 FE。
 - 引入版本: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### `brpc_idle_wait_max_time`

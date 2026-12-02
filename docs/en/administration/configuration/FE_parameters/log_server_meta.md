@@ -911,7 +911,7 @@ This topic introduces the following types of FE configurations:
 - Type: Boolean
 - Unit: -
 - Is mutable: No
-- Description: Whether the FE connects to the Arrow Flight servers of the BEs and CNs over TLS when it forwards their results to clients. Set it to `true` if `arrow_flight_ssl_enable` is `true` in **be.conf**. It does not depend on `arrow_flight_ssl_enable` of the FE. Requires `arrow_flight_ssl_ca_cert_file` or `arrow_flight_ssl_cert_file`: the FE verifies the BEs with the first one that is set, and does not start if that file is missing. Changes require FE restart.
+- Description: Whether the FE connects to the Arrow Flight servers of the BEs and CNs over TLS when it forwards their results to clients. Set it to `true` if `arrow_flight_ssl_enable` is `true` in **be.conf**. It does not depend on `arrow_flight_ssl_enable` of the FE. Requires `arrow_flight_ssl_ca_cert_file` or `arrow_flight_ssl_cert_file`: the FE verifies the BEs with the first one that is set, and does not start if that file is missing. The FE presents `arrow_flight_ssl_cert_file` as its client certificate if it loads with `arrow_flight_ssl_key_file`. With the proxy off, the BE and CN endpoints returned to clients use `grpc+tls`. Changes require FE restart.
 - Introduced in: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### `be_https_enabled`
