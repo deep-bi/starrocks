@@ -146,6 +146,8 @@ In both FE configuration file **fe.conf** and BE configuration file **be.conf**,
 
 You must set different `arrow_flight_port` for FE and BE.
 
+Set the same `arrow_flight_port` on every FE. With the Arrow Flight proxy enabled (the default), an FE that receives a request for a session opened on another FE forwards the request to that FE's host on the port from its own **fe.conf**, so the request fails when the FEs use different ports.
+
 :::
 
 Example:
@@ -215,6 +217,14 @@ To have the FE connect to BE/CN over TLS, enable and configure TLS on the BE/CN 
 
 :::
 
+When the key in `arrow_flight_ssl_private_key_path` loads with the certificate chain in `arrow_flight_ssl_certificate_path`, the FE presents that certificate as its client certificate on every TLS connection to a BE/CN. This lets you set `arrow_flight_ssl_require_client_auth = true` on the BE/CN, so that only the FEs and the clients that hold a certificate signed by a CA in the BE/CN `arrow_flight_ssl_ca_cert_file` can read results from the BE/CN Arrow Flight port. With `arrow_flight_ssl_enable = false` and `arrow_flight_be_ssl_enable = true`, the private key is optional. If it is not set, cannot be read, or does not load with `arrow_flight_ssl_certificate_path` as its certificate chain, the FE starts, logs a warning and sends no client certificate, and a BE/CN that requires client certificates rejects its connections.
+
+The certificates must meet these requirements:
+
+- The FE certificate must allow client authentication: its Extended Key Usage must include `clientAuth`, or it must have no Extended Key Usage extension. Add the CA that signed it to `arrow_flight_ssl_ca_cert_file` on every BE/CN.
+- The FE reads `arrow_flight_ssl_certificate_path` both as the certificate chain of its private key and as the certificates it trusts. The file must be a valid chain: first the FE certificate that matches `arrow_flight_ssl_private_key_path`, then the CA certificates that signed it, each certificate signed by the next one. The BE/CN certificates must be signed by a CA in this chain, for example the CA that signed the FE certificate.
+- Each BE/CN certificate must cover the host name or IP address that the BE/CN was added with, because the FE and the clients that connect directly verify the host name.
+
 #### Configure Arrow Flight Proxy (Optional)
 
 If your BE nodes are not directly accessible from client applications (for example, when deployed in private networks or Kubernetes environments), you can enable the Arrow Flight proxy feature on the FE to route data from BE nodes through the FE.
@@ -244,6 +254,7 @@ SET GLOBAL arrow_flight_proxy = 'grpcs://your-proxy-hostname:port';
 - **`arrow_flight_proxy` accepts only `hostname:port`, `grpc://hostname:port`, or `grpcs://hostname:port`.** This is a separate, StarRocks-specific format from the `grpc+tls://` scheme used for client connection URIs (see [Configure TLS](#configure-tls-optional) above). `grpc+tls://` is **not** accepted here and will fail with `Expected format 'hostname:port' or 'grpcs://hostname:port'`. Use `grpcs://`, not `grpc+tls://`, to point the proxy at a TLS-enabled endpoint.
 - **Important**: The `arrow_flight_proxy` and `arrow_flight_proxy_enabled` settings should be configured globally using `SET GLOBAL`. Session-level settings are not supported.
 - **Session restart required**: Changing the proxy settings only affects new sessions. Existing Arrow Flight SQL sessions will continue using their original settings until they reconnect.
+- With the proxy disabled, clients read results directly from the BE/CN. The FE returns BE/CN endpoints with the `grpc+tls://` scheme when `arrow_flight_be_ssl_enable = true` and with `grpc+tcp://` otherwise, so set `arrow_flight_be_ssl_enable` to match the BE/CN `arrow_flight_ssl_enable`. Clients must trust the CA that signed the BE/CN certificates, and if the BE/CN require client certificates, each client needs its own certificate signed by a CA in the BE/CN `arrow_flight_ssl_ca_cert_file`.
 
 :::
 

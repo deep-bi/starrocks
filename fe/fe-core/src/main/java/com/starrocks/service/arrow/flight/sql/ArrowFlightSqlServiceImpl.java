@@ -14,6 +14,7 @@
 
 package com.starrocks.service.arrow.flight.sql;
 
+import com.google.common.base.Throwables;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.RemovalNotification;
@@ -40,6 +41,7 @@ import com.starrocks.sql.plan.ExecPlan;
 import com.starrocks.system.ComputeNode;
 import com.starrocks.system.SystemInfoService;
 import com.starrocks.thrift.TUniqueId;
+import io.grpc.netty.GrpcSslContexts;
 import org.apache.arrow.flight.Action;
 import org.apache.arrow.flight.CallStatus;
 import org.apache.arrow.flight.CloseSessionRequest;
@@ -50,6 +52,7 @@ import org.apache.arrow.flight.FlightConstants;
 import org.apache.arrow.flight.FlightDescriptor;
 import org.apache.arrow.flight.FlightEndpoint;
 import org.apache.arrow.flight.FlightInfo;
+import org.apache.arrow.flight.FlightRuntimeException;
 import org.apache.arrow.flight.FlightStream;
 import org.apache.arrow.flight.Location;
 import org.apache.arrow.flight.NoOpSessionOptionValueVisitor;
@@ -79,6 +82,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -565,10 +569,13 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
      */
     private void getStreamResultFromBE(ArrowFlightSqlTicketManager.ParsedTicket ticket,
                                         ServerStreamListener listener) {
+        if (!ticketManager.isRegisteredBackendEndpoint(ticket.getHost(), ticket.getPort())) {
+            throw rejectTicket("BE or CN", ticket);
+        }
         ByteString ticketHandle = ticketManager.buildBETicket(ticket.getQueryId(), ticket.getFragmentInstanceId());
         // bearerToken is null for BE connections because the queryId in the ticket serves as the validation token
         getStreamResultFromRemoteNode(ticket.getHost(), ticket.getPort(), ticketHandle, null, "BE", listener,
-                Config.arrow_flight_be_ssl_enable);
+                Config.arrow_flight_be_ssl_enable, true);
     }
 
     private void getStreamResultFromRemoteFE(ArrowFlightSqlTicketManager.ParsedTicket ticket,
@@ -580,10 +587,21 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
             return;
         }
 
+        if (!ticketManager.isRegisteredFrontendHost(ticket.getHost())) {
+            throw rejectTicket("FE", ticket);
+        }
         String uuid = extractUuidFromToken(bearerToken);
         ByteString ticketHandle = ByteString.copyFromUtf8(uuid + "|" + ticket.getQueryId());
         getStreamResultFromRemoteNode(ticket.getHost(), ticket.getPort(), ticketHandle, bearerToken, "FE", listener,
-                Config.arrow_flight_ssl_enable);
+                Config.arrow_flight_ssl_enable, false);
+    }
+
+    // The client sends the ticket back, so a destination that is not a cluster node is refused before any connection.
+    // The reply names no host or port.
+    private static FlightRuntimeException rejectTicket(String nodeType, ArrowFlightSqlTicketManager.ParsedTicket ticket) {
+        LOG.warn("[ARROW] Rejected a ticket for {}:{}, which is not the Arrow Flight endpoint of a registered {}",
+                ticket.getHost().replaceAll("\\p{Cntrl}", "?"), ticket.getPort(), nodeType);
+        return CallStatus.INVALID_ARGUMENT.withDescription("Invalid ticket").toRuntimeException();
     }
 
     private void getStreamResultFromRemoteNode(String host, int port,
@@ -591,18 +609,18 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
                                                 String bearerToken,
                                                 String targetType,
                                                 ServerStreamListener listener,
-                                                boolean useTls) {
+                                                boolean useTls,
+                                                boolean clientCertificate) {
         FlightStream stream = null;
-        String nodeKey = host + ":" + port;
 
         try {
-            FlightClient client = getOrCreateClient(nodeKey, host, port, useTls);
+            FlightClient client = getOrCreateClient(host, port, useTls, clientCertificate);
             FlightSql.TicketStatementQuery ticketStatement = FlightSql.TicketStatementQuery.newBuilder()
                     .setStatementHandle(ticketHandle)
                     .build();
             Ticket ticket = new Ticket(Any.pack(ticketStatement).toByteArray());
 
-            stream = getStreamWithRetry(client, ticket, nodeKey, host, port, bearerToken, useTls);
+            stream = getStreamWithRetry(client, ticket, host, port, bearerToken, useTls, clientCertificate);
             final FlightStream streamToCancel = stream;
 
             listener.setOnCancelHandler(() -> {
@@ -644,15 +662,73 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
         }
     }
 
-    private FlightClient getOrCreateClient(String key, String host, int port, boolean useTls) throws Exception {
-        return clientCache.get(key, () -> buildFlightClient(host, port, useTls));
+    private FlightClient getOrCreateClient(String host, int port, boolean useTls, boolean clientCertificate)
+            throws Exception {
+        return clientCache.get(clientKey(host, port, useTls, clientCertificate),
+                () -> buildFlightClient(host, port, useTls, clientCertificate));
     }
 
-    private FlightClient buildFlightClient(String host, int port, boolean useTls) throws IOException {
+    // Holds every buildFlightClient argument, so a client built for an FE ticket that names a BE/CN port is never
+    // served to that BE/CN's reads.
+    @VisibleForTesting
+    static String clientKey(String host, int port, boolean useTls, boolean clientCertificate) {
+        return host + ":" + port + "|tls=" + useTls + "|cert=" + clientCertificate;
+    }
+
+    /**
+     * Returns why this FE cannot present its Arrow Flight certificate as a client certificate, or null if it can.
+     * The private key must be readable and load with arrow_flight_ssl_certificate_path as its certificate chain.
+     * Without a usable pair the FE connects without a client certificate, and a BE/CN with
+     * arrow_flight_ssl_require_client_auth = true rejects the connection.
+     */
+    static String clientCertificateProblem() {
+        if (!isClientKeyReadable()) {
+            return String.format("arrow_flight_ssl_private_key_path=[%s] is not a readable file",
+                    Config.arrow_flight_ssl_private_key_path);
+        }
+        // Load the pair as FlightClient.Builder does in buildFlightClient.
+        try (InputStream chain = new FileInputStream(Config.arrow_flight_ssl_certificate_path);
+                InputStream privateKey = new FileInputStream(Config.arrow_flight_ssl_private_key_path)) {
+            GrpcSslContexts.forClient().keyManager(chain, privateKey).build();
+            return null;
+        } catch (Exception e) {
+            return String.format("arrow_flight_ssl_private_key_path=[%s] does not load with " +
+                            "arrow_flight_ssl_certificate_path=[%s] as its certificate chain: %s",
+                    Config.arrow_flight_ssl_private_key_path, Config.arrow_flight_ssl_certificate_path,
+                    Throwables.getRootCause(e).getMessage());
+        }
+    }
+
+    private static boolean isClientKeyReadable() {
+        File key = new File(Config.arrow_flight_ssl_private_key_path);
+        return key.isFile() && key.canRead();
+    }
+
+    /**
+     * @param clientCertificate whether to offer this FE's certificate. Only BE/CN connections get it: FE servers do
+     *                          not request one.
+     */
+    @VisibleForTesting
+    FlightClient buildFlightClient(String host, int port, boolean useTls, boolean clientCertificate)
+            throws IOException {
         if (useTls) {
             // Peer is TLS-only; trust the same certificate this FE was configured with. This assumes
             // all TLS peers share the same certificate (or a CA covered by it).
             Location location = Location.forGrpcTls(host, port);
+            if (clientCertificate && isClientKeyReadable()) {
+                // build() loads the pair before it opens a channel. A pair that does not load counts as no key, so
+                // the FE connects without a client certificate. The certificate file is opened twice because it is
+                // both the trust bundle and this FE's client certificate chain.
+                try (InputStream trustedCert = new FileInputStream(Config.arrow_flight_ssl_certificate_path);
+                        InputStream clientCert = new FileInputStream(Config.arrow_flight_ssl_certificate_path);
+                        InputStream clientKey = new FileInputStream(Config.arrow_flight_ssl_private_key_path)) {
+                    return FlightClient.builder().allocator(rootAllocator).location(location).useTls()
+                            .trustedCertificates(trustedCert).clientCertificate(clientCert, clientKey).build();
+                } catch (RuntimeException e) {
+                    LOG.warn("[ARROW] Connecting to {}:{} without a client certificate, since it does not load: {}",
+                            host, port, Throwables.getRootCause(e).getMessage());
+                }
+            }
             FlightClient.Builder builder = FlightClient.builder().allocator(rootAllocator).location(location).useTls();
 
             try (InputStream trustedCert = new FileInputStream(Config.arrow_flight_ssl_certificate_path)) {
@@ -666,8 +742,9 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
     }
 
     private FlightStream getStreamWithRetry(FlightClient client, Ticket ticket,
-                                            String key, String host, int port,
-                                            String bearerToken, boolean useTls) throws Exception {
+                                            String host, int port,
+                                            String bearerToken, boolean useTls,
+                                            boolean clientCertificate) throws Exception {
         try {
             if (bearerToken != null) {
                 CredentialCallOption authOption = new CredentialCallOption(new BearerCredentialWriter(bearerToken));
@@ -677,8 +754,8 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
         } catch (Exception e) {
             LOG.warn("[ARROW] Failed to get stream from {}:{}, retrying with new client", host, port, e);
 
-            clientCache.invalidate(key);
-            FlightClient freshClient = getOrCreateClient(key, host, port, useTls);
+            clientCache.invalidate(clientKey(host, port, useTls, clientCertificate));
+            FlightClient freshClient = getOrCreateClient(host, port, useTls, clientCertificate);
             if (bearerToken != null) {
                 CredentialCallOption authOption = new CredentialCallOption(new BearerCredentialWriter(bearerToken));
                 return freshClient.getStream(ticket, authOption);
@@ -718,10 +795,9 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
         }
 
         int fePort = Config.arrow_flight_port;
-        String nodeKey = feHost + ":" + fePort;
 
         try {
-            FlightClient client = getOrCreateClient(nodeKey, feHost, fePort, Config.arrow_flight_ssl_enable);
+            FlightClient client = getOrCreateClient(feHost, fePort, Config.arrow_flight_ssl_enable, false);
             FlightDescriptor descriptor = FlightDescriptor.command(Any.pack(command).toByteArray());
             CredentialCallOption authOption = new CredentialCallOption(new BearerCredentialWriter(token));
 
@@ -761,10 +837,9 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
         }
 
         int fePort = Config.arrow_flight_port;
-        String nodeKey = feHost + ":" + fePort;
 
         try {
-            FlightClient client = getOrCreateClient(nodeKey, feHost, fePort, Config.arrow_flight_ssl_enable);
+            FlightClient client = getOrCreateClient(feHost, fePort, Config.arrow_flight_ssl_enable, false);
             CredentialCallOption authOption = new CredentialCallOption(new BearerCredentialWriter(token));
 
             Action action = new Action(actionType, Any.pack(request).toByteArray());
@@ -800,10 +875,9 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
         }
 
         int fePort = Config.arrow_flight_port;
-        String nodeKey = feHost + ":" + fePort;
 
         try {
-            FlightClient client = getOrCreateClient(nodeKey, feHost, fePort, Config.arrow_flight_ssl_enable);
+            FlightClient client = getOrCreateClient(feHost, fePort, Config.arrow_flight_ssl_enable, false);
             CredentialCallOption authOption = new CredentialCallOption(new BearerCredentialWriter(token));
 
             SetSessionOptionsResult result = client.setSessionOptions(request, authOption);
@@ -834,10 +908,9 @@ public class ArrowFlightSqlServiceImpl implements FlightSqlProducer, AutoCloseab
         }
 
         int fePort = Config.arrow_flight_port;
-        String nodeKey = feHost + ":" + fePort;
 
         try {
-            FlightClient client = getOrCreateClient(nodeKey, feHost, fePort, Config.arrow_flight_ssl_enable);
+            FlightClient client = getOrCreateClient(feHost, fePort, Config.arrow_flight_ssl_enable, false);
             CredentialCallOption authOption = new CredentialCallOption(new BearerCredentialWriter(token));
 
             CloseSessionResult result = client.closeSession(new CloseSessionRequest(), authOption);

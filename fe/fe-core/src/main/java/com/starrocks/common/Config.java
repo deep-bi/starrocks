@@ -4717,14 +4717,18 @@ public class Config extends ConfigBase {
     public static String arrow_flight_ssl_certificate_path = "";
 
     /**
-     * Path to the PEM-encoded private key file (PKCS#8) used for Arrow Flight SQL TLS.
+     * Path to the PEM-encoded private key file (PKCS#8) used for Arrow Flight SQL TLS. On TLS connections to
+     * BE/CN, the FE also uses it with arrow_flight_ssl_certificate_path as its client certificate, when the two load
+     * as a key and its certificate chain.
      */
     @ConfField
     public static String arrow_flight_ssl_private_key_path = "";
 
     /**
      * Whether the FE should connect to BE/CN Arrow Flight SQL ports over TLS when proxying requests.
-     * When enabled, the FE trusts the certificate at arrow_flight_ssl_certificate_path for these connections as well.
+     * When enabled, the FE trusts the certificate at arrow_flight_ssl_certificate_path for these connections as well,
+     * and presents it as a client certificate when it loads with arrow_flight_ssl_private_key_path.
+     * With the proxy off, the BE/CN endpoints returned to clients use grpc+tls.
      */
     @ConfField
     public static boolean arrow_flight_be_ssl_enable = false;
