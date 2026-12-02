@@ -15,16 +15,24 @@
 package com.starrocks.service.arrow.flight.sql;
 
 import com.google.protobuf.ByteString;
+import com.starrocks.common.Config;
 import com.starrocks.common.InvalidConfException;
 import com.starrocks.common.Pair;
 import com.starrocks.qe.GlobalVariable;
+import com.starrocks.server.GlobalStateMgr;
+import com.starrocks.server.NodeMgr;
+import com.starrocks.system.Backend;
 import com.starrocks.system.ComputeNode;
+import com.starrocks.system.Frontend;
+import com.starrocks.system.SystemInfoService;
 import com.starrocks.thrift.TUniqueId;
 import org.apache.arrow.flight.FlightRuntimeException;
 import org.apache.arrow.flight.Location;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -253,6 +261,84 @@ public class ArrowFlightSqlTicketManagerTest {
             Pair<Location, ByteString> withProxy = ticketManager.getFEEndpoint(mockCtx);
             assertEquals(Location.forGrpcInsecure("proxy-host", 9408), withProxy.first);
             assertTrue(withProxy.second.toStringUtf8().contains("localhost:1234"));
+        }
+    }
+
+    @Test
+    public void testRegisteredBackendEndpoint() {
+        Backend be = mock(Backend.class);
+        when(be.getHost()).thenReturn("be-host");
+        when(be.getArrowFlightPort()).thenReturn(8815);
+        ComputeNode cn = mock(ComputeNode.class);
+        when(cn.getHost()).thenReturn("cn-host");
+        when(cn.getArrowFlightPort()).thenReturn(8816);
+        SystemInfoService nodes = mock(SystemInfoService.class);
+        when(nodes.getBackends()).thenReturn(List.of(be));
+        when(nodes.getComputeNodes()).thenReturn(List.of(cn));
+        GlobalStateMgr state = mock(GlobalStateMgr.class);
+        NodeMgr nodeMgr = mock(NodeMgr.class);
+        when(state.getNodeMgr()).thenReturn(nodeMgr);
+        when(nodeMgr.getClusterInfo()).thenReturn(nodes);
+
+        try (MockedStatic<GlobalStateMgr> mocked = mockStatic(GlobalStateMgr.class)) {
+            mocked.when(GlobalStateMgr::getCurrentState).thenReturn(state);
+            assertTrue(ticketManager.isRegisteredBackendEndpoint("be-host", 8815));
+            assertTrue(ticketManager.isRegisteredBackendEndpoint("cn-host", 8816));
+            assertFalse(ticketManager.isRegisteredBackendEndpoint("be-host", 8816));
+            assertFalse(ticketManager.isRegisteredBackendEndpoint("other-host", 8815));
+        }
+    }
+
+    @Test
+    public void testRegisteredFrontendHost() {
+        Frontend fe = mock(Frontend.class);
+        when(fe.getHost()).thenReturn("fe-2");
+        GlobalStateMgr state = mock(GlobalStateMgr.class);
+        NodeMgr nodeMgr = mock(NodeMgr.class);
+        when(state.getNodeMgr()).thenReturn(nodeMgr);
+        when(nodeMgr.getFrontends(null)).thenReturn(List.of(fe));
+
+        try (MockedStatic<GlobalStateMgr> mocked = mockStatic(GlobalStateMgr.class)) {
+            mocked.when(GlobalStateMgr::getCurrentState).thenReturn(state);
+            assertTrue(ticketManager.isRegisteredFrontendHost("fe-2"));
+            assertFalse(ticketManager.isRegisteredFrontendHost("other-fe"));
+        }
+    }
+
+    @Test
+    public void testGetBEEndpointSchemeFollowsBeSsl() throws Exception {
+        ComputeNode mockWorker = mock(ComputeNode.class);
+        when(mockWorker.getHost()).thenReturn("be-host");
+        when(mockWorker.getArrowFlightPort()).thenReturn(8815);
+        TUniqueId queryId = new TUniqueId(3L, 4L);
+        TUniqueId fragmentId = new TUniqueId(1L, 2L);
+        boolean beSslEnable = Config.arrow_flight_be_ssl_enable;
+        try (MockedStatic<GlobalVariable> mocked = mockStatic(GlobalVariable.class)) {
+            mocked.when(GlobalVariable::isArrowFlightProxyEnabled).thenReturn(false);
+
+            Config.arrow_flight_be_ssl_enable = true;
+            Pair<Location, ByteString> tls = ticketManager.getBEEndpoint(queryId, mockWorker, fragmentId);
+            assertEquals(Location.forGrpcTls("be-host", 8815), tls.first);
+            assertEquals("3-4:1-2", tls.second.toStringUtf8());
+
+            Config.arrow_flight_be_ssl_enable = false;
+            Pair<Location, ByteString> plain = ticketManager.getBEEndpoint(queryId, mockWorker, fragmentId);
+            assertEquals(Location.forGrpcInsecure("be-host", 8815), plain.first);
+            assertEquals("3-4:1-2", plain.second.toStringUtf8());
+        } finally {
+            Config.arrow_flight_be_ssl_enable = beSslEnable;
+        }
+
+        // Behind the proxy, clients reach the FE, so the BE setting does not change the endpoint.
+        try (MockedStatic<GlobalVariable> mocked = mockStatic(GlobalVariable.class)) {
+            mocked.when(GlobalVariable::isArrowFlightProxyEnabled).thenReturn(true);
+            mocked.when(GlobalVariable::getArrowFlightProxy).thenReturn("");
+            Config.arrow_flight_be_ssl_enable = true;
+            Pair<Location, ByteString> proxied = ticketManager.getBEEndpoint(queryId, mockWorker, fragmentId);
+            assertEquals(Location.forGrpcInsecure("localhost", 1234), proxied.first);
+            assertEquals("3-4|1-2|be-host|8815", proxied.second.toStringUtf8());
+        } finally {
+            Config.arrow_flight_be_ssl_enable = beSslEnable;
         }
     }
 
