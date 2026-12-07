@@ -2,6 +2,15 @@
 
 The StarRocks BE and CN can run in FIPS 140-3 mode using the OpenSSL FIPS Provider 3.1.2, CMVP certificate #4985. Every package ships the provider. The shipped `be.conf` and `cn.conf` set `enable_fips_mode = true`, so FIPS mode is on by default.
 
+## What changes with FIPS mode on by default
+
+A node started from the shipped conf files runs in FIPS mode: a fresh install, the all-in-one image, and the BE and CN images without a ConfigMap. Check these before rolling out, or set `enable_fips_mode = false` to keep the earlier behaviour:
+
+- Kafka routine loads over SASL/GSSAPI need Kerberos tickets and keytabs of type `aes128-cts-hmac-sha256-128` or `aes256-cts-hmac-sha384-192`. `rc4-hmac` fails, and the `aes*-cts-hmac-sha1-96` types are expected to fail. See "Kerberos encryption types".
+- The start script writes `conf/fipsmodule.cnf` when it is missing: on the first start, and after an upgrade that changes `fips.so`. `conf/` must be writable at those starts, or the file must exist already (see "Who generates `conf/fipsmodule.cnf`"). A node with a read-only `conf/` and no file refuses to start and says so.
+- BEs and CNs check certificates on every AWS SDK connection, including shared-data storage and the BE's own reads and writes to S3. An object store with a private CA needs `aws_sdk_tls_ca_file`. See "Object storage TLS".
+- An upgrade that keeps `conf/` keeps the old setting, so upgraded nodes stay in non-FIPS mode while new nodes start in FIPS mode. Set `enable_fips_mode` the same way on every BE and CN, so a routine load doesn't fail only on the tasks that land on some nodes.
+
 ## Build
 
 There is no FIPS build option. Every BE package contains the FIPS provider, so the same package serves FIPS and non-FIPS deployments. Deployments that must be FIPS compliant need an x86_64 package. The only Linux environments the certificate lists are Ubuntu 22.04.1 and Debian 11.5 on Intel x86_64 (security policy, Table 3). The build host itself needs no FIPS setup. Compliance depends on where `fips.so` runs, and on it being built exactly as the security policy describes, which `rebuild-thirdparty.sh` does.
@@ -65,7 +74,7 @@ In both cases, the step that matters is confirming `fips.so` is the genuine modu
 Upgrade BE and CN nodes before FE nodes, as for any StarRocks upgrade. On each node:
 
 1. Stop the node and record `sha256sum lib/ossl-modules/fips.so`.
-2. Replace `bin/` and `lib/` with the new package. Keep `conf/`.
+2. Replace `bin/` and `lib/` with the new package. Keep `conf/`. The kept conf decides the mode: without an `enable_fips_mode = true` line the node stays in non-FIPS mode. Make the setting match on every node (see "What changes with FIPS mode on by default").
 3. If the sha256 of the new `fips.so` is unchanged, keep `conf/fipsmodule.cnf`. If it changed, check it against the published value for the release, then delete `conf/fipsmodule.cnf`.
 4. If the kept `be.conf` or `cn.conf` has `enable_fips_mode = true` and the object store uses a private CA, set `aws_sdk_tls_ca_file` (see "Object storage TLS"). From this release the node checks object storage certificates in FIPS mode, so without it every storage request fails.
 5. Start the node and check `be.out` or `cn.out` for `FIPS mode enabled`.
@@ -170,7 +179,7 @@ For MD5 and SM3, we are moderately confident this fits the FIPS 140-3 Implementa
 - Deploy on x86_64 Linux. The certificate lists no OS other than Ubuntu 22.04.1 and Debian 11.5 for Linux. The customer's compliance owner decides whether another OS is acceptable.
 - The certificate lists gcc 11.2.0 for Ubuntu 22.04.1, and the dev-env image builds `fips.so` with a newer gcc. The security policy gives build steps but no required compiler version. Record the compiler used in the release notes in case an auditor asks.
 - Don't modify, strip or rebuild `lib/ossl-modules/fips.so`. It must stay byte-identical to the module built from the OpenSSL 3.1.2 source with `./Configure enable-fips` and no other options.
-- Generate `conf/fipsmodule.cnf` on each host, as section 11.1 of the security policy and the OpenSSL 3.1.2 `README-FIPS.md` require, either on first start or by the security team. OpenSSL's explicit ban on copying the file applies to 3.0. A 3.0 file carries an `install-status` entry that skips the self-tests. The 3.1.2 file generated with `-pedantic` has none, so the self-tests run on every load. Whether copying the file or mounting it from a Kubernetes ConfigMap is acceptable is for the compliance owner to decide. With the default workflow, `conf/` must stay writable.
+- Generate `conf/fipsmodule.cnf` on each host, as section 11.1 of the security policy and the OpenSSL 3.1.2 `README-FIPS.md` require, either on first start or by the security team. OpenSSL's explicit ban on copying the file applies to 3.0. A 3.0 file carries an `install-status` entry that skips the self-tests. The 3.1.2 file generated with `-pedantic` has none, so the self-tests run on every load. Whether copying the file or mounting it from a Kubernetes ConfigMap is acceptable is for the compliance owner to decide. With the default workflow, `conf/` must be writable whenever the file is missing.
 - The start script never regenerates `conf/fipsmodule.cnf`, because that would give a modified `fips.so` a valid integrity MAC. After a deliberate upgrade of `fips.so`, delete `conf/fipsmodule.cnf` before starting.
 
 ## References
