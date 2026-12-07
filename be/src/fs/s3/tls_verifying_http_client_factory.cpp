@@ -17,6 +17,7 @@
 #include <aws/core/http/HttpRequest.h>
 #include <aws/core/http/curl/CurlHttpClient.h>
 #include <aws/core/http/standard/StandardHttpRequest.h>
+#include <curl/curl.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <sys/stat.h>
@@ -33,12 +34,29 @@ namespace starrocks::s3 {
 static constexpr char kAllocationTag[] = "TlsVerifyingHttpClientFactory";
 static constexpr char kCaFileHint[] = "Set aws_sdk_tls_ca_file to a readable CA bundle";
 
+namespace {
+
+// the sdk sets CURLOPT_CAPATH only for a non-empty caPath, so curl's compiled-in directory
+// (/etc/ssl/certs, which on debian and ubuntu holds every public CA) would stay trusted next to
+// aws_sdk_tls_ca_file; a null CAPATH turns it off, leaving the file as the only trust source
+class CaFileOnlyCurlHttpClient final : public Aws::Http::CurlHttpClient {
+public:
+    using Aws::Http::CurlHttpClient::CurlHttpClient;
+
+protected:
+    void OverrideOptionsOnConnectionHandle(CURL* handle) const override {
+        curl_easy_setopt(handle, CURLOPT_CAPATH, nullptr);
+    }
+};
+
+} // namespace
+
 Aws::Client::ClientConfiguration apply_tls_policy(const Aws::Client::ClientConfiguration& config,
                                                   const std::string& ca_file) {
     Aws::Client::ClientConfiguration result = config;
     result.verifySSL = true;
     result.caFile = ca_file;
-    // a client's own CA directory would add trust anchors; curl's built-in one still applies
+    // a client's own CA directory would add trust anchors; CaFileOnlyCurlHttpClient drops curl's own
     result.caPath.clear();
     return result;
 }
@@ -117,7 +135,7 @@ void configure_aws_sdk_http_client(bool fips_mode, Aws::SDKOptions* options) {
 // BE runs curl_global_init itself, so there is no static state to set up here
 std::shared_ptr<Aws::Http::HttpClient> TlsVerifyingHttpClientFactory::CreateHttpClient(
         const Aws::Client::ClientConfiguration& clientConfiguration) const {
-    return Aws::MakeShared<Aws::Http::CurlHttpClient>(
+    return Aws::MakeShared<CaFileOnlyCurlHttpClient>(
             kAllocationTag, apply_tls_policy(clientConfiguration, config::aws_sdk_tls_ca_file));
 }
 
