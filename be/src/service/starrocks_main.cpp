@@ -203,10 +203,12 @@ int main(int argc, char** argv) {
             fprintf(stderr, "%s\n", fips_status.to_string().c_str());
             exit(-1);
         }
+#ifndef __APPLE__
         if (auto st = starrocks::s3::resolve_fips_aws_sdk_settings(); !st.ok()) {
             fprintf(stderr, "FIPS mode: %s\n", std::string(st.message()).c_str());
             exit(-1);
         }
+#endif
         fprintf(stderr, "FIPS mode enabled: %s\n", starrocks::fips_mode_description().c_str());
     }
 
