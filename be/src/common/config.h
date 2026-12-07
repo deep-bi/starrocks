@@ -1296,6 +1296,10 @@ CONF_Bool(aws_sdk_enable_compliant_rfc3986_encoding, "false");
 // use poco client to replace default curl client
 CONF_Bool(enable_poco_client_for_aws_sdk, "false");
 
+// FIPS mode only: the CA bundle every AWS SDK https connection is checked against (see
+// TlsVerifyingHttpClientFactory). Empty means the system bundle found at startup
+CONF_String(aws_sdk_tls_ca_file, "");
+
 // default: 16MB
 CONF_mInt64(experimental_s3_max_single_part_size, "16777216");
 // default: 16MB

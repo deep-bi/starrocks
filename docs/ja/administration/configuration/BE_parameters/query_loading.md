@@ -402,7 +402,16 @@ SELECT * FROM information_schema.be_configs [WHERE NAME LIKE "%<name_pattern>%"]
 - タイプ: Boolean
 - 単位: -
 - 変更可能: いいえ
-- 説明: AWS SDK で Poco HTTP クライアントを使用するかどうかを指定します。`true` の場合、AWS SDK のデフォルトの curl HTTP クライアントを Poco に置き換えます。`false` の場合、デフォルトの curl クライアントを使用します。
+- 説明: AWS SDK で Poco HTTP クライアントを使用するかどうかを指定します。`true` の場合、AWS SDK のデフォルトの curl HTTP クライアントを Poco に置き換えます。`false` の場合、デフォルトの curl クライアントを使用します。`enable_fips_mode = true` のとき、この値が `true` だと BE または CN は起動を拒否します。Poco クライアントは FIPS モードが強制する証明書検証を行わないためです。
+- 導入バージョン: -
+
+### aws_sdk_tls_ca_file
+
+- デフォルト: 空文字列
+- タイプ: String
+- 単位: -
+- 変更可能: いいえ
+- 説明: `enable_fips_mode = true` の場合にのみ使用されます。FIPS モードでは、共有データのオブジェクトストレージを含むすべての AWS SDK の HTTPS 接続で、サーバー証明書とホスト名を検証します。この項目は検証に使う CA バンドルファイルを指定します。空の場合、BE または CN はホストのシステム CA バンドル（`/etc/ssl/certs/ca-certificates.crt` や `/etc/pki/tls/certs/ca-bundle.crt` など）を使用します。オブジェクトストレージがプライベート CA を使う場合はこの項目を設定してください。その場合、AWS エンドポイント用の公開 CA を含め、ノードに必要なすべての CA をファイルに含める必要があります。FIPS モードで、この項目で指定したファイルを読み取れない場合、またはこの項目が空でシステム CA バンドルが見つからない場合、BE または CN は起動を拒否します。
 - 導入バージョン: -
 
 ### object_storage_request_timeout_ms

@@ -63,6 +63,7 @@ set(EXEC_FILES
         ./fs/output_stream_wrapper_test.cpp
         ./fs/poco_http_client_test.cpp
         ./fs/aws_md5_hash_test.cpp
+        ./fs/tls_verifying_http_client_factory_test.cpp
         ./fs/bundle_file_test.cpp
         ./exec/column_value_range_test.cpp
         ./exec/range_router_test.cpp

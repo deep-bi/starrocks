@@ -38,9 +38,11 @@ Leave `fips_module_dir` and `fips_openssl_conf` at their defaults unless the pac
 To enable:
 
 1. Check that `be.conf` or `cn.conf` has `enable_fips_mode = true`. The shipped files do; a conf file kept from an older package may not, and without the line FIPS mode is off.
-2. Start or restart the node with `bin/start_be.sh` or `bin/start_cn.sh`.
-3. On the first start, the start script generates `conf/fipsmodule.cnf` for that host.
-4. Check that `be.out` or `cn.out` shows `FIPS mode enabled: OpenSSL FIPS Provider 3.1.2`.
+2. If the object store uses a private CA, set `aws_sdk_tls_ca_file` to a bundle that includes it (see "Object storage TLS"). Otherwise leave it empty to use the host's system CA bundle.
+3. Start or restart the node with `bin/start_be.sh` or `bin/start_cn.sh`.
+4. On the first start, the start script generates `conf/fipsmodule.cnf` for that host.
+5. Check that `be.out` or `cn.out` shows `FIPS mode enabled: OpenSSL FIPS Provider 3.1.2`. The BE prints the line only after the object storage settings pass their check.
+6. Check that the node is alive again (`Alive` is `true` in `SHOW BACKENDS` or `SHOW COMPUTE NODES`) before enabling the next node.
 
 To disable, set `enable_fips_mode = false` or remove the line, then restart. `conf/fipsmodule.cnf` can stay; it is not used while FIPS mode is off.
 
@@ -65,7 +67,9 @@ Upgrade BE and CN nodes before FE nodes, as for any StarRocks upgrade. On each n
 1. Stop the node and record `sha256sum lib/ossl-modules/fips.so`.
 2. Replace `bin/` and `lib/` with the new package. Keep `conf/`.
 3. If the sha256 of the new `fips.so` is unchanged, keep `conf/fipsmodule.cnf`. If it changed, check it against the published value for the release, then delete `conf/fipsmodule.cnf`.
-4. Start the node and check `be.out` or `cn.out` for `FIPS mode enabled` before moving to the next node.
+4. If the kept `be.conf` or `cn.conf` has `enable_fips_mode = true` and the object store uses a private CA, set `aws_sdk_tls_ca_file` (see "Object storage TLS"). From this release the node checks object storage certificates in FIPS mode, so without it every storage request fails.
+5. Start the node and check `be.out` or `cn.out` for `FIPS mode enabled`.
+6. Wait until the node is alive again (`Alive` is `true` in `SHOW BACKENDS` or `SHOW COMPUTE NODES`) before moving to the next node.
 
 If step 3 is skipped after `fips.so` changed, the node refuses to start and the start script logs that `fips.so` is newer than `conf/fipsmodule.cnf`.
 
@@ -81,9 +85,26 @@ If step 3 is skipped after `fips.so` changed, the node refuses to start and the 
   - `conf/fipsmodule.cnf` is missing or was generated for a different `fips.so`;
   - any of `security-checks`, `conditional-errors`, `tls1-prf-ems-check` or `drbg-no-trunc-md` is not 1. Section 2.4 of the security policy requires all four. The integrity MAC covers only `fips.so`, so an edited `fipsmodule.cnf` would otherwise go unnoticed;
   - the random number generator behind `RAND_bytes` is not the FIPS provider's. s2n, the TLS library inside the AWS SDK, can replace it during startup because s2n 1.4.4 can't detect FIPS mode with OpenSSL 3. The BE checks right after the SDK starts, puts OpenSSL's back if needed, and logs that it did.
+  - `enable_poco_client_for_aws_sdk` is true, `aws_sdk_tls_ca_file` is set but can't be read, or it is empty and the host has no system CA bundle. See "Object storage TLS" below.
 
   It never falls back to non-FIPS mode.
 - A successful start logs `FIPS mode enabled: OpenSSL FIPS Provider 3.1.2`. `enable_fips_mode` appears in `information_schema.be_configs`.
+
+### Object storage TLS
+
+Shared-data storage goes through starlet, a prebuilt library from upstream StarRocks. Starlet turns certificate checks off for every https S3 endpoint it connects to, so a CN would accept any server certificate, including one issued for another hostname. Starlet has no setting to change this.
+
+With FIPS mode on, the BE fixes this at startup. Starlet builds its HTTP clients through the AWS SDK's global client factory, so the BE installs its own factory there. That factory turns certificate and hostname checks on for every AWS SDK client in the process, and there is no setting to turn them off. With FIPS mode off, nothing changes: starlet still skips the checks.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `aws_sdk_tls_ca_file` | empty | Used in FIPS mode only. The CA bundle that object storage certificates are checked against, replacing any bundle a client names. Empty means the host's system CA bundle, found at startup. Startup only checks that the file is a readable regular file. curl may cache the CA store, so restart the node after replacing the file. When set, it must hold every CA the node needs: the private CA of the object store, and the public CAs if the node also reaches AWS endpoints such as S3 or STS. curl also reads the hashed CA directory it was built with, `/etc/ssl/certs`, which on Debian and Ubuntu holds the public CAs, so those stay trusted there as well. On UBI that directory has no hashed entries and adds nothing. |
+
+When `aws_sdk_tls_ca_file` is empty, the BE takes the first readable file of `/etc/ssl/certs/ca-certificates.crt` (Debian, Ubuntu), `/etc/pki/tls/certs/ca-bundle.crt` (RHEL, UBI, Fedora), `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` (RHEL 7, CentOS), `/etc/ssl/ca-bundle.pem` (openSUSE) and `/etc/ssl/cert.pem` (Alpine), and writes it back to the setting, so `information_schema.be_configs` shows the file in use. The BE never uses curl's own default bundle path, because it is fixed when curl is built and names the build host's path, which UBI images don't have. The stock Docker images need no extra setting: the Ubuntu images get `ca-certificates` as a package dependency and UBI ships `/etc/pki/tls/certs/ca-bundle.crt`. With the setting empty, the node trusts every CA in the OS bundle; set it to a smaller bundle if the security team wants a narrower trust list. In FIPS mode the BE refuses to start if the setting names a file it can't read, or is empty and none of those files exists. The check doesn't look inside the file. A shared-data cluster whose object store uses a self-signed or private-CA certificate needs `aws_sdk_tls_ca_file` pointing at a bundle that includes that CA, or its CNs start but every storage request fails with curl error 60.
+
+The Poco HTTP client (`enable_poco_client_for_aws_sdk`) ignores the CA setting and doesn't check certificates the same way, so FIPS mode refuses it.
+
+This covers only connections made through the AWS SDK. Starlet's Azure Blob, ADLS2 and GCS backends use their own SDKs. Starlet doesn't appear to change the Azure SDK's default, which checks certificates, but we haven't tested Azure or GCS. The BE's Elasticsearch scans over https don't check certificates at all; see "Non-compliant, and why we keep it".
 
 ## Compliant
 
@@ -113,6 +134,7 @@ These use algorithms or methods that FIPS doesn't approve. They stay enabled so 
 | S3 `Content-MD5` (for example on `DeleteObjects`) | MD5 is not approved. | The S3 API requires it for some requests. StarRocks replaces the AWS SDK's MD5 with its own, because the SDK's version fails in FIPS mode without reporting an error. It detects corruption and makes no security claim. |
 | SQL `sm3` | SM3 is not approved. It is StarRocks' own code and doesn't use the validated module. | Compatibility. It makes no security claim. |
 | SQL `aes_encrypt`, `aes_decrypt` | The AES cipher runs in the validated module, but the key is derived from the user's key by XOR folding, which is not an approved key derivation. The IV is zero or supplied by the caller, which doesn't meet SP 800-38D for GCM. | MySQL compatibility: existing data encrypted with these functions must still decrypt. |
+| Elasticsearch external tables and catalogs over https (`es.net.ssl = true`) | The BE turns off certificate and hostname checks on these connections, in both modes (`trust_all_ssl()` in `be/src/exec/es/es_scan_reader.cpp`). The connection runs in the validated module, but the BE accepts any server certificate, so it can't tell whether it is talking to the real Elasticsearch server. | Not a deliberate choice: existing behaviour that FIPS mode doesn't change yet. Until it is fixed, deployments that need a strict claim must not use Elasticsearch over https. |
 | MySQL external tables (`ENGINE=MYSQL`), read and write | The BE logs in to the external MySQL server through mariadb-connector-c 3.1.14 with `mysql_native_password`. That scheme hashes the password with SHA-1 in the connector's own code, outside the validated module. The connection doesn't use TLS. | Existing external tables keep working with FIPS mode on. Deployments that need a compliant path should use a JDBC catalog instead. The JDBC driver runs in the JVM, which this document doesn't cover. |
 
 In FIPS mode, MD5 is available only where the code asks for it explicitly. Any other use of MD5 is refused, so a new MD5 use can't slip in unnoticed.
@@ -133,11 +155,13 @@ krb5 takes random bytes straight from the kernel's `getrandom()`. The module's a
 
 ### Compliance position
 
-The claim is that every security function in the BE and CN uses an approved algorithm from the validated module. There is one exception: the login to the external server for MySQL external tables. The other non-compliant items above either make no security claim or are user-requested functions kept for compatibility.
+The claim is that every security function in the BE and CN uses an approved algorithm from the validated module. There are two exceptions: the login to the external server for MySQL external tables, and Elasticsearch scans over https, where the BE doesn't check the server certificate. The other non-compliant items above either make no security claim or are user-requested functions kept for compatibility.
 
 A smaller gap is the random source for Kerberos subkeys, described above. The compliance owner decides whether it is acceptable.
 
 MySQL external tables are the clearest gap. The password scramble is a security function, so the no-security-claim argument doesn't apply. FIPS mode doesn't block these tables today. A deployment that needs a strict claim must not use them, and the compliance owner must confirm that.
+
+Elasticsearch over https is a similar gap. The cipher runs in the validated module, but without a certificate check the BE can't authenticate the server it sends credentials and queries to. This applies to the BE scan only: the FE's Elasticsearch client, which reads metadata, checks the certificate with the JVM's trust store. FIPS mode doesn't block these scans today. A deployment that needs a strict claim must not use Elasticsearch external tables or catalogs over https.
 
 For MD5 and SM3, we are moderately confident this fits the FIPS 140-3 Implementation Guidance on non-approved algorithms used with no security claim (IG 2.4.A). `aes_encrypt` and `aes_decrypt` are the weaker case: they are encryption whose key handling is not approved. A compliance owner must confirm both before FIPS compliance is stated to a customer. If a deployment needs every encryption path to be approved, these two functions must be disabled for it; today they can't be disabled separately.
 
