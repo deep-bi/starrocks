@@ -1,6 +1,6 @@
 # FIPS 140-3 support in StarRocks BE and CN
 
-The StarRocks BE and CN can run in FIPS 140-3 mode using the OpenSSL FIPS Provider 3.1.2, CMVP certificate #4985. Every package ships the provider. `enable_fips_mode = true` in `be.conf` or `cn.conf` turns FIPS mode on; it is off by default.
+The StarRocks BE and CN can run in FIPS 140-3 mode using the OpenSSL FIPS Provider 3.1.2, CMVP certificate #4985. Every package ships the provider. The shipped `be.conf` and `cn.conf` set `enable_fips_mode = true`, so FIPS mode is on by default.
 
 ## Build
 
@@ -29,7 +29,7 @@ FIPS mode is controlled by `enable_fips_mode` in `be.conf` (BE) or `cn.conf` (CN
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `enable_fips_mode` | `false` | `true` turns FIPS mode on |
+| `enable_fips_mode` | `false` in code, `true` in the shipped conf files | `true` turns FIPS mode on |
 | `fips_module_dir` | `${STARROCKS_HOME}/lib/ossl-modules` | Directory that holds `fips.so` |
 | `fips_openssl_conf` | `${STARROCKS_HOME}/lib/openssl-fips/openssl-fips.cnf` | OpenSSL config loaded in FIPS mode |
 
@@ -37,7 +37,7 @@ Leave `fips_module_dir` and `fips_openssl_conf` at their defaults unless the pac
 
 To enable:
 
-1. Add `enable_fips_mode = true` to `be.conf` or `cn.conf`.
+1. Check that `be.conf` or `cn.conf` has `enable_fips_mode = true`. The shipped files do; a conf file kept from an older package may not, and without the line FIPS mode is off.
 2. Start or restart the node with `bin/start_be.sh` or `bin/start_cn.sh`.
 3. On the first start, the start script generates `conf/fipsmodule.cnf` for that host.
 4. Check that `be.out` or `cn.out` shows `FIPS mode enabled: OpenSSL FIPS Provider 3.1.2`.
