@@ -141,6 +141,7 @@ import java.util.zip.Adler32;
 
 public class RestoreJob extends AbstractJob {
     private static final Logger LOG = LogManager.getLogger(RestoreJob.class);
+    private static final long MOVED_REPLICAS_LOG_INTERVAL_MS = 60_000L;
 
     public enum RestoreJobState {
         PENDING, // Job is newly created. Check and prepare meta in globalStateMgr. Create replica if necessary.
@@ -216,6 +217,7 @@ public class RestoreJob extends AbstractJob {
     @SerializedName(value = "movedReplicas")
     private Map<Long, Set<Long>> movedReplicas = Maps.newHashMap();
     private int loggedMovedReplicas = 0;
+    private long movedReplicasLoggedTime = 0;
 
     @SerializedName(value = "colocatePersistInfos")
     private List<ColocatePersistInfo> colocatePersistInfos = Lists.newArrayList();
@@ -1927,15 +1929,20 @@ public class RestoreJob extends AbstractJob {
     // The BE sweeps the snapshot dirs once the job's timeout has passed, measured from when it made them. From half
     // the timeout on, the moves done so far are logged, as a COMMIT entry, so that a leader taking the job over runs
     // commit() again and resends only the moves not done; before that, resending a done move is harmless.
+    // Each entry is a copy of the whole job, so at most one per interval: a leader taking the job over resends the
+    // moves of the last interval at worst, and a resent move that finds no snapshot dir costs a clone.
     private void logMovedReplicasIfDirsMayBeSwept() {
         int moved = movedReplicas.values().stream().mapToInt(Set::size).sum();
-        if (moved == loggedMovedReplicas || System.currentTimeMillis() < createTime + timeoutMs / 2) {
+        long now = System.currentTimeMillis();
+        if (moved == loggedMovedReplicas || now < createTime + timeoutMs / 2
+                || now < movedReplicasLoggedTime + MOVED_REPLICAS_LOG_INTERVAL_MS) {
             return;
         }
         RestoreJob progress = GsonUtils.GSON.fromJson(GsonUtils.GSON.toJson(this), RestoreJob.class);
         progress.state = RestoreJobState.COMMIT;
         globalStateMgr.getEditLog().logRestoreJob(progress);
         loggedMovedReplicas = moved;
+        movedReplicasLoggedTime = now;
         LOG.info("logged {} finished moves for a leader that takes the job over. {}", moved, this);
     }
 

@@ -1520,6 +1520,29 @@ public class RestoreJobTest {
         Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
     }
 
+    // TC-360: each progress entry is a copy of the whole job, so they are at most one per interval.
+    @Test
+    public void testMovedReplicasAreLoggedAtMostOncePerInterval() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET, TBL_TARGET);
+        Deencapsulation.setField(job, "createTime", System.currentTimeMillis() - 60000);
+        List<String> logged = captureLoggedRestoreJobs();
+
+        finishMoveTask(tasks.get(0));
+        job.run();
+        Assertions.assertEquals(1, logged.size());
+
+        finishMoveTask(tasks.get(1));
+        job.run();
+        Assertions.assertEquals(1, logged.size(), "a second move within the interval waits for the next entry");
+
+        long loggedAt = Deencapsulation.getField(job, "movedReplicasLoggedTime");
+        Deencapsulation.setField(job, "movedReplicasLoggedTime", loggedAt - 60_000);
+        job.run();
+        Assertions.assertEquals(2, logged.size());
+        Assertions.assertEquals(2, new JSONObject(logged.get(1)).getJSONObject("movedReplicas")
+                .getJSONArray(String.valueOf(TBL_TARGET[3])).length());
+    }
+
     // TC-361: a BE that comes back after its snapshot dirs were swept answers NOT_FOUND for every replica it holds;
     // walking the whole restore for each answer would be quadratic, under the job's monitor and the db lock.
     @Test
