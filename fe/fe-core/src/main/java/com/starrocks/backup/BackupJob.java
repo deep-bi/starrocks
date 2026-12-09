@@ -1139,6 +1139,11 @@ public class BackupJob extends AbstractJob {
         if (state == BackupJobState.UPLOAD_INFO) {
             clearRegenerationContent();
         }
+        // The cancelled job stays in memory and in the image until it expires.
+        if (incrementalBase != null) {
+            incrementalBase.forgetManifests();
+        }
+        tabletManifests.clear();
 
         BackupJobState curState = state;
         finishedTime = System.currentTimeMillis();

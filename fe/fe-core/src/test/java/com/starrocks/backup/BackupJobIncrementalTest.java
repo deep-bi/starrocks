@@ -769,6 +769,36 @@ public class BackupJobIncrementalTest {
         assertShownTypeAndBase(job, "incremental", BASE);
     }
 
+    // TC-357: a job cancelled before its uploads finish is kept, and written to the image, until it expires.
+    @Test
+    public void cancelledIncrementalLogsNeitherTheBaseManifestsNorItsOwn() throws Exception {
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        BackupJob job = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        runUntil(job, BackupJobState.UPLOAD_SNAPSHOT);
+        Assertions.assertTrue(loggedBaseManifestCount(job) > 0);
+        Assertions.assertFalse(job.getTabletManifests().isEmpty());
+
+        List<JSONObject> logged = Lists.newArrayList();
+        new Expectations() {
+            {
+                editLog.logBackupJob((BackupJob) any);
+                minTimes = 0;
+                result = new Delegate() {
+                    void logBackupJob(BackupJob loggedJob) {
+                        logged.add(new JSONObject(GsonUtils.GSON.toJson(loggedJob, AbstractJob.class)));
+                    }
+                };
+            }
+        };
+        Assertions.assertTrue(job.cancel().ok());
+
+        Assertions.assertEquals(BackupJobState.CANCELLED, job.getState());
+        Assertions.assertEquals(1, logged.size());
+        Assertions.assertEquals(0, logged.get(0).getJSONObject("incrementalBase").getJSONObject("manifests").length());
+        Assertions.assertEquals(0, logged.get(0).getJSONObject("tabletManifests").length());
+    }
+
     private static int loggedBaseManifestCount(BackupJob job) {
         JSONObject logged = new JSONObject(GsonUtils.GSON.toJson(job, AbstractJob.class));
         return logged.getJSONObject("incrementalBase").getJSONObject("manifests").length();
