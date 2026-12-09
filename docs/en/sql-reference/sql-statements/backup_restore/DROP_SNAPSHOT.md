@@ -34,16 +34,21 @@ A snapshot is always deleted whole, with every backup timestamp stored under its
 
 - With `SNAPSHOT = ... AND TIMESTAMP ...`, the timestamp is ignored and the whole snapshot is deleted.
 - With a `TIMESTAMP` filter, a snapshot is deleted if any of its backup timestamps matches. If no snapshot matches, the statement returns an error.
-- With `SNAPSHOT IN (...)`, every listed snapshot is deleted even if some of the deletions fail, and the statement then reports how many failed.
+- With `SNAPSHOT IN (...)` or a `TIMESTAMP` filter, every snapshot is deleted even if some of the deletions fail, and the statement then reports how many failed.
+- `SNAPSHOT` and `TIMESTAMP` can each appear only once in the `WHERE` clause. To delete a range of timestamps, list the snapshots with `SNAPSHOT IN`.
+- A snapshot's `__info` files (the record that the snapshot is complete) are deleted before its data. If the deletion stops midway, [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md) reports an error for the snapshot instead of listing it as restorable; run the statement again to finish it.
 
 ## Snapshots that other snapshots depend on
 
 An incremental snapshot reads some of its files from older snapshots. Deleting one of those would leave the incremental snapshot unrestorable, so without `FORCE` the statement is rejected if:
 
 - a snapshot that is not being deleted holds pointers to files in a snapshot that is. The error names both. Delete them together in one statement, for example with `SNAPSHOT IN`, or keep the older snapshot.
-- the metadata of a snapshot that is not being deleted cannot be read, so StarRocks cannot tell whether it depends on the snapshots to delete. The error names it with the reason. A snapshot of a backup that is still running counts as unreadable. A snapshot left by a cancelled backup does not block the statement.
+- the metadata of a snapshot that is not being deleted cannot be read, so StarRocks cannot tell whether it depends on the snapshots to delete. The error names it with the reason. A snapshot without metadata yet, left by a cancelled backup or written by a backup that is still running, does not block the statement; running jobs are checked as described below.
 
-Even with `FORCE`, the statement is rejected if a backup still running in the repository needs a snapshot to delete: the snapshot that backup is writing, or the base of an incremental backup. The backup would otherwise finish with a snapshot that cannot be restored. Wait for the backup to end, or cancel it with [CANCEL BACKUP](./CANCEL_BACKUP.md) first.
+Even with `FORCE`, the statement is rejected if a job still running in the repository needs a snapshot to delete:
+
+- a backup: the snapshot it is writing, its base snapshot, or an older snapshot that holds files it reuses. The backup would otherwise finish with a snapshot that cannot be restored. Wait for it to end, or cancel it with [CANCEL BACKUP](./CANCEL_BACKUP.md).
+- a restore: the snapshot it restores, or, for an incremental snapshot, an older snapshot that holds its files. Wait for it to end, or cancel it with [CANCEL RESTORE](./CANCEL_RESTORE.md).
 
 A snapshot name cannot contain `/`.
 
