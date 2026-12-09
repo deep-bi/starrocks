@@ -99,6 +99,7 @@ import com.starrocks.common.util.concurrent.lock.Locker;
 import com.starrocks.fs.HdfsUtil;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.persist.ColocatePersistInfo;
+import com.starrocks.persist.gson.GsonUtils;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.WarehouseManager;
 import com.starrocks.sql.analyzer.SemanticException;
@@ -208,6 +209,13 @@ public class RestoreJob extends AbstractJob {
     // scheduler clones them from a replica that moved. Logged with the finished job for replay.
     @SerializedName(value = "lostReplicas")
     private Map<Long, Set<Long>> lostReplicas = Maps.newHashMap();
+
+    // tablet id -> backend ids whose MOVE finished. Logged once the snapshot dirs may soon be swept: a leader that
+    // takes the job over must not resend those moves, which would find no snapshot dir and give up a replica that
+    // holds the restored data.
+    @SerializedName(value = "movedReplicas")
+    private Map<Long, Set<Long>> movedReplicas = Maps.newHashMap();
+    private int loggedMovedReplicas = 0;
 
     @SerializedName(value = "colocatePersistInfos")
     private List<ColocatePersistInfo> colocatePersistInfos = Lists.newArrayList();
@@ -336,6 +344,7 @@ public class RestoreJob extends AbstractJob {
         }
 
         taskErrMsg.remove(task.getSignature());
+        movedReplicas.computeIfAbsent(tabletId, k -> Sets.newHashSet()).add(task.getBackendId());
         return true;
     }
 
@@ -1862,6 +1871,9 @@ public class RestoreJob extends AbstractJob {
         // tablet id->(be id -> download info)
         for (Cell<Long, Long, SnapshotInfo> cell : snapshotInfos.cellSet()) {
             SnapshotInfo info = cell.getValue();
+            if (movedReplicas.getOrDefault(cell.getRowKey(), Set.of()).contains(cell.getColumnKey())) {
+                continue;
+            }
             long signature = globalStateMgr.getNextId();
             DirMoveTask task = new DirMoveTask(null, cell.getColumnKey(), signature, jobId, dbId,
                     info.getTblId(), info.getPartitionId(), info.getTabletId(),
@@ -1883,6 +1895,7 @@ public class RestoreJob extends AbstractJob {
 
     protected void waitingAllTabletsCommitted() {
         skipMovesNoLongerNeeded();
+        logMovedReplicasIfDirsMayBeSwept();
         if (unfinishedSignatureToId.isEmpty()) {
             Set<Long> stuck = tabletsWithoutReplicaToHoldTheData();
             if (!stuck.isEmpty()) {
@@ -1900,6 +1913,21 @@ public class RestoreJob extends AbstractJob {
             return;
         }
         LOG.info("waiting {} tablets to commit. {}", unfinishedSignatureToId.size(), this);
+    }
+
+    // The BE sweeps the snapshot dirs once the job's timeout has passed, measured from when it made them. From half
+    // the timeout on, the moves done so far are logged, as a COMMIT entry, so that a leader taking the job over runs
+    // commit() again and resends only the moves not done; before that, resending a done move is harmless.
+    private void logMovedReplicasIfDirsMayBeSwept() {
+        int moved = movedReplicas.values().stream().mapToInt(Set::size).sum();
+        if (moved == loggedMovedReplicas || System.currentTimeMillis() < createTime + timeoutMs / 2) {
+            return;
+        }
+        RestoreJob progress = GsonUtils.GSON.fromJson(GsonUtils.GSON.toJson(this), RestoreJob.class);
+        progress.state = RestoreJobState.COMMIT;
+        globalStateMgr.getEditLog().logRestoreJob(progress);
+        loggedMovedReplicas = moved;
+        LOG.info("logged {} finished moves for a leader that takes the job over. {}", moved, this);
     }
 
     // Waiting for these moves would block the job for good: a move into a tablet that was dropped can't succeed,

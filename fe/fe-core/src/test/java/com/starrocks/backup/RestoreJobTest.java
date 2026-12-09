@@ -99,6 +99,7 @@ import mockit.Injectable;
 import mockit.Mock;
 import mockit.MockUp;
 import mockit.Mocked;
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -1389,6 +1390,78 @@ public class RestoreJobTest {
                 submitted.toString());
     }
 
+    // TC-354: once a COMMITTING job is old enough for its snapshot dirs to be swept soon, the replicas that moved are
+    // logged, as a COMMIT entry: a leader that takes the job over runs commit() again from it.
+    @Test
+    public void testMovedReplicasAreLoggedOnceTheJobNearsItsTimeout() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        Deencapsulation.setField(job, "createTime", System.currentTimeMillis() - 60000);
+        List<String> logged = captureLoggedRestoreJobs();
+
+        finishMoveTask(tasks.get(0));
+        job.run();
+
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+        Assertions.assertEquals(1, logged.size());
+        JSONObject entry = new JSONObject(logged.get(0));
+        Assertions.assertEquals("COMMIT", entry.getString("state"));
+        Assertions.assertEquals(List.of(CatalogMocker.BACKEND1_ID),
+                entry.getJSONObject("movedReplicas").getJSONArray(String.valueOf(TBL_TARGET[3])).toList().stream()
+                        .map(id -> ((Number) id).longValue()).collect(Collectors.toList()));
+
+        job.run();
+        Assertions.assertEquals(1, logged.size(), "nothing new moved, nothing new to log");
+    }
+
+    // TC-354
+    @Test
+    public void testMovedReplicasAreNotLoggedWhileTheJobIsYoung() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        List<String> logged = captureLoggedRestoreJobs();
+
+        finishMoveTask(tasks.get(0));
+        job.run();
+
+        Assertions.assertTrue(logged.isEmpty());
+    }
+
+    // TC-354: the snapshot dirs are gone by now, so resending BACKEND1's finished move would fail and give up a
+    // replica that holds the restored data.
+    @Test
+    public void testJobTakenOverFromTheProgressEntryResendsOnlyTheMovesNotDone() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        Deencapsulation.setField(job, "createTime", System.currentTimeMillis() - 60000);
+        com.google.common.collect.Table<Long, Long, Long> restoredVersionInfo =
+                Deencapsulation.getField(job, "restoredVersionInfo");
+        restoredVersionInfo.put(TBL_TARGET[0], TBL_TARGET[1], 10L);
+        List<String> logged = captureLoggedRestoreJobs();
+        finishMoveTask(tasks.get(0));
+        job.run();
+        AgentTaskQueue.clearAllTasks();
+
+        RestoreJob resumed = GsonUtils.GSON.fromJson(logged.get(0), RestoreJob.class);
+        resumed.setGlobalStateMgr(globalStateMgr);
+        resumed.setRepo(repo);
+        resumed.run();
+
+        Assertions.assertEquals(RestoreJobState.COMMITTING, resumed.getState());
+        AgentBatchTask batchTask = Deencapsulation.getField(resumed, "batchTask");
+        List<Long> resentTo = batchTask.getAllTasks().stream().map(AgentTask::getBackendId)
+                .collect(Collectors.toList());
+        Assertions.assertEquals(List.of(CatalogMocker.BACKEND2_ID), resentTo);
+
+        DirMoveTask resent = (DirMoveTask) batchTask.getAllTasks().get(0);
+        TStatus notFound = new TStatus(TStatusCode.NOT_FOUND);
+        notFound.setError_msgs(Lists.newArrayList("snapshot path does not exist: /path/to/snapshot"));
+        Assertions.assertTrue(resumed.finishDirMoveTask(resent, new TFinishTaskRequest(new TBackend("", 0, 1),
+                TTaskType.MOVE, resent.getSignature(), notFound)));
+        resumed.run();
+
+        Assertions.assertEquals(RestoreJobState.FINISHED, resumed.getState(), resumed.getStatus().toString());
+        Assertions.assertEquals(10L, replicaOf(CatalogMocker.BACKEND1_ID).getVersion());
+        Assertions.assertNull(replicaOf(CatalogMocker.BACKEND2_ID));
+    }
+
     // TC-355: test_tbl2 is created by the restore, so its partitions take no part in restoredVersionInfo; its lost
     // replica must still leave the tablet, or the FE keeps a replica its BE was told to drop.
     @Test
@@ -1413,6 +1486,17 @@ public class RestoreJobTest {
         LocalTablet tablet = (LocalTablet) table.getPhysicalPartition(target[1]).getIndex(target[2])
                 .getTablet(target[3]);
         return tablet.getReplicaByBackendId(backendId);
+    }
+
+    private static List<String> captureLoggedRestoreJobs() {
+        List<String> logged = Lists.newArrayList();
+        new MockUp<EditLog>() {
+            @Mock
+            public void logRestoreJob(RestoreJob restoreJob) {
+                logged.add(GsonUtils.GSON.toJson(restoreJob));
+            }
+        };
+        return logged;
     }
 
     // TC-327
