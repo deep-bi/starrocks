@@ -437,10 +437,30 @@ public class Repository implements Writable, GsonPostProcessable {
         // rename tmp file with checksum named file
         st = storage.rename(tmpRemotePath, finalRemotePath);
         if (!st.ok()) {
-            return st;
+            return finishFailedRename(st, tmpRemotePath, finalRemotePath, file.length());
         }
         LOG.info("finished to upload local file {} to remote file: {}", localFilePath, finalRemotePath);
         return st;
+    }
+
+    // On object stores a rename is a copy then a delete, and one error covers both. If the copy landed, the
+    // upload is done: only a leftover .part remains, which readers ignore.
+    private Status finishFailedRename(Status renameStatus, String tmpRemotePath, String finalRemotePath,
+                                      long localFileSize) {
+        List<RemoteFile> finalFiles = Lists.newArrayList();
+        Status st = storage.list(finalRemotePath, finalFiles);
+        if (!st.ok() || finalFiles.size() != 1 || finalFiles.get(0).getSize() != localFileSize) {
+            return renameStatus;
+        }
+        st = storage.delete(tmpRemotePath);
+        if (st.ok()) {
+            LOG.warn("rename of {} to {} failed ({}), but the final file is complete; deleted the tmp file",
+                    tmpRemotePath, finalRemotePath, renameStatus.getErrMsg());
+        } else {
+            LOG.warn("rename of {} to {} failed ({}), but the final file is complete; the tmp file is left: {}",
+                    tmpRemotePath, finalRemotePath, renameStatus.getErrMsg(), st.getErrMsg());
+        }
+        return Status.OK;
     }
 
     // remoteFilePath must be a file(not dir) and does not contain checksum
@@ -451,6 +471,8 @@ public class Repository implements Writable, GsonPostProcessable {
         if (!status.ok()) {
             return status;
         }
+        // A .part left beside the final file by an upload whose rename didn't delete it is never the one to read.
+        remoteFiles.removeIf(file -> file.getName().endsWith(CHECKSUM_SEPARATOR + SUFFIX_TMP_FILE));
         if (remoteFiles.size() != 1) {
             return new Status(ErrCode.COMMON_ERROR,
                     "Expected one file with path: " + remoteFilePath + ". get: " + remoteFiles.size());
@@ -625,19 +647,30 @@ public class Repository implements Writable, GsonPostProcessable {
             } else {
                 info.add(snapshotName);
 
-                List<String> tmp = Lists.newArrayList();
+                List<String> timestamps = Lists.newArrayList();
+                List<String> invalidFiles = Lists.newArrayList();
                 for (RemoteFile file : results) {
                     // __info_2018-04-18-20-11-00.Jdwnd9312sfdn1294343
                     Pair<String, String> pureFileName = decodeFileNameWithChecksum(file.getName());
                     if (pureFileName == null) {
                         // maybe: __info_2018-04-18-20-11-00.part
-                        tmp.add("Invalid: " + file.getName());
+                        invalidFiles.add("Invalid: " + file.getName());
                         continue;
                     }
-                    tmp.add(disjoinPrefix(PREFIX_JOB_INFO, pureFileName.first));
+                    timestamps.add(disjoinPrefix(PREFIX_JOB_INFO, pureFileName.first));
                 }
-                info.add(Joiner.on("\n").join(tmp));
-                info.add(tmp.isEmpty() ? "ERROR: no snapshot" : "OK");
+                // A __info that never got its checksum name (an upload cut off before the rename) means the
+                // backup didn't finish, so only a checksummed one makes the snapshot usable.
+                if (!timestamps.isEmpty()) {
+                    info.add(Joiner.on("\n").join(timestamps));
+                    info.add("OK");
+                } else if (!invalidFiles.isEmpty()) {
+                    info.add(Joiner.on("\n").join(invalidFiles));
+                    info.add("ERROR: incomplete snapshot, no valid info file");
+                } else {
+                    info.add("");
+                    info.add("ERROR: no snapshot");
+                }
             }
         } else {
             // get specified timestamp
