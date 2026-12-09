@@ -1566,6 +1566,22 @@ public class RestoreJobTest {
                 .anyMatch(msg -> msg.contains(String.valueOf(CatalogMocker.TEST_TABLET0_ID))), taskErrMsg.toString());
     }
 
+    // TC-362: sent once, a drop lost to a BE restart or a failed RPC would leave the BE's copy, which its next tablet
+    // report adds back to the tablet as a healthy replica.
+    @Test
+    public void testLostReplicaDropIsQueuedUntilTheBackendReportsIt() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        captureSubmittedTasks();
+
+        finishMoveTask(tasks.get(0));
+        failMoveTask(tasks.get(1), TStatusCode.NOT_FOUND);
+        job.run();
+
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState(), job.getStatus().toString());
+        Assertions.assertNotNull(AgentTaskQueue.getTask(CatalogMocker.BACKEND2_ID, TTaskType.DROP, TBL_TARGET[3]));
+        Assertions.assertNull(AgentTaskQueue.getTask(CatalogMocker.BACKEND1_ID, TTaskType.DROP, TBL_TARGET[3]));
+    }
+
     // TC-327
     @Test
     public void testTabletWithEverySnapshotGoneKeepsTheJobCommitting() {

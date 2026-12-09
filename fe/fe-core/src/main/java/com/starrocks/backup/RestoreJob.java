@@ -2190,6 +2190,8 @@ public class RestoreJob extends AbstractJob {
         }
     }
 
+    // Queued, so task reports resend a drop until the BE reports it done: a copy left behind by a lost RPC or a BE
+    // restart would be added back to the tablet by its next tablet report, looking healthy.
     private void dropLostReplicasOnBackends() {
         if (lostReplicas.isEmpty()) {
             return;
@@ -2197,6 +2199,7 @@ public class RestoreJob extends AbstractJob {
         AgentBatchTask dropTasks = new AgentBatchTask();
         lostReplicas.forEach((tabletId, backendIds) -> backendIds.forEach(backendId ->
                 dropTasks.addTask(new DropReplicaTask(backendId, tabletId, -1, true))));
+        dropTasks.getAllTasks().forEach(AgentTaskQueue::addTask);
         AgentTaskExecutor.submit(dropTasks);
         LOG.info("sent {} drop tasks for the replicas that could not move. {}", dropTasks.getTaskNum(), this);
     }
