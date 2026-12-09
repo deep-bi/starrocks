@@ -1898,12 +1898,13 @@ public class RestoreJob extends AbstractJob {
     protected synchronized void waitingAllTabletsCommitted() {
         Set<Long> droppedTargets = droppedTargetTabletIds();
         skipMovesNoLongerNeeded(droppedTargets);
+        giveUpMovesOfReplicasGoneFromTheirTablet();
         logMovedReplicasIfDirsMayBeSwept();
         Set<Long> stuck = tabletsWithoutReplicaToHoldTheData(droppedTargets);
         for (long tabletId : lostReplicas.keySet()) {
             if (stuck.contains(tabletId)) {
                 taskErrMsg.put(tabletId, "tablet " + tabletId + " has no replica left that can take the restored "
-                        + "data: the snapshot dirs are gone");
+                        + "data: the snapshot dirs are gone or the replicas left the tablet");
             } else {
                 taskErrMsg.remove(tabletId);
             }
@@ -1944,6 +1945,43 @@ public class RestoreJob extends AbstractJob {
         loggedMovedReplicas = moved;
         movedReplicasLoggedTime = now;
         LOG.info("logged {} finished moves for a leader that takes the job over. {}", moved, this);
+    }
+
+    // A BE that lost a tablet (a failed disk, say) answers its move with a plain error, never NOT_FOUND, so the move
+    // would be resent for good. Its tablet report removes the replica from the tablet, which is what this goes by.
+    private void giveUpMovesOfReplicasGoneFromTheirTablet() {
+        Database db = globalStateMgr.getLocalMetastore().getDb(dbId);
+        if (db == null || unfinishedSignatureToId.isEmpty()) {
+            return;
+        }
+        Map<Long, Long> goneBackendBySignature = Maps.newHashMap();
+        Locker locker = new Locker();
+        locker.lockDatabase(db.getId(), LockType.READ);
+        try {
+            unfinishedSignatureToId.forEach((signature, tabletId) -> snapshotInfos.row(tabletId).forEach(
+                    (backendId, info) -> {
+                        if (AgentTaskQueue.getTask(backendId, TTaskType.MOVE, signature) != null
+                                && replicaLeftTheTablet(db, info, backendId)) {
+                            goneBackendBySignature.put(signature, backendId);
+                        }
+                    }));
+        } finally {
+            locker.unLockDatabase(db.getId(), LockType.READ);
+        }
+        goneBackendBySignature.forEach((signature, backendId) -> {
+            AgentTaskQueue.removeTask(backendId, TTaskType.MOVE, signature);
+            giveUpReplica(signature, unfinishedSignatureToId.get(signature), backendId,
+                    "the replica is no longer in the tablet");
+        });
+    }
+
+    private boolean replicaLeftTheTablet(Database db, SnapshotInfo info, long backendId) {
+        Table table = globalStateMgr.getLocalMetastore().getTable(db.getId(), info.getTblId());
+        PhysicalPartition partition = table instanceof OlapTable
+                ? ((OlapTable) table).getPhysicalPartition(info.getPartitionId()) : null;
+        MaterializedIndex index = partition == null ? null : partition.getIndex(info.getIndexId());
+        Tablet tablet = index == null ? null : index.getTablet(info.getTabletId());
+        return tablet instanceof LocalTablet && ((LocalTablet) tablet).getReplicaByBackendId(backendId) == null;
     }
 
     // Waiting for these moves would block the job for good: a move into a tablet that was dropped can't succeed,

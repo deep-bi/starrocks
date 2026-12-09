@@ -1582,6 +1582,30 @@ public class RestoreJobTest {
         Assertions.assertNull(AgentTaskQueue.getTask(CatalogMocker.BACKEND1_ID, TTaskType.DROP, TBL_TARGET[3]));
     }
 
+    // TC-363: a BE that lost the tablet answers the move with a plain error, never NOT_FOUND, and the job can't time
+    // out in COMMITTING. Its tablet report removes the replica from the tablet, so that is what the job goes by.
+    @Test
+    public void testMoveOfAReplicaGoneFromTheTabletIsGivenUp() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        captureSubmittedTasks();
+        finishMoveTask(tasks.get(0));
+        TStatus failed = new TStatus(TStatusCode.RUNTIME_ERROR);
+        failed.setError_msgs(Lists.newArrayList("failed to get tablet"));
+        Assertions.assertFalse(job.finishDirMoveTask(tasks.get(1), new TFinishTaskRequest(new TBackend("", 0, 1),
+                TTaskType.MOVE, tasks.get(1).getSignature(), failed)));
+        job.run();
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+
+        tabletOf().deleteReplicaByBackendId(CatalogMocker.BACKEND2_ID);
+        job.run();
+
+        Assertions.assertEquals(Status.OK, job.getStatus());
+        Assertions.assertEquals(RestoreJobState.FINISHED, job.getState());
+        Assertions.assertEquals(0, queued(tasks));
+        Assertions.assertNull(replicaOf(CatalogMocker.BACKEND2_ID));
+        Assertions.assertNotNull(replicaOf(CatalogMocker.BACKEND1_ID));
+    }
+
     // TC-327
     @Test
     public void testTabletWithEverySnapshotGoneKeepsTheJobCommitting() {
