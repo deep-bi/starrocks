@@ -143,6 +143,7 @@ public class DropSnapshotAnalyzer {
                 if (binaryPredicate.getOp() != BinaryType.EQ) {
                     return false;
                 }
+                checkColumnNotSetYet("SNAPSHOT", dropSnapshotStmt.getSnapshotName());
                 String snapshotName = stringLiteral.getStringValue();
                 if (Strings.isNullOrEmpty(snapshotName)) {
                     return false;
@@ -150,6 +151,7 @@ public class DropSnapshotAnalyzer {
                 checkSnapshotNameStaysInTheRepository(snapshotName);
                 dropSnapshotStmt.setSnapshotName(snapshotName);
             } else if (slotRef.getColumnName().equalsIgnoreCase("timestamp")) {
+                checkColumnNotSetYet("TIMESTAMP", dropSnapshotStmt.getTimestamp());
                 if (binaryPredicate.getOp() == BinaryType.LE) {
                     dropSnapshotStmt.setTimestampOperator("<=");
                 } else if (binaryPredicate.getOp() == BinaryType.GE) {
@@ -167,6 +169,15 @@ public class DropSnapshotAnalyzer {
             }
 
             return true;
+        }
+
+        // Only one value per column is kept, so a second condition would silently replace the first: a timestamp
+        // range would drop everything up to its upper end.
+        private static void checkColumnNotSetYet(String column, String value) {
+            if (value != null) {
+                ErrorReport.reportSemanticException(ErrorCode.ERR_COMMON_ERROR,
+                        column + " can appear only once in the WHERE clause of DROP SNAPSHOT");
+            }
         }
 
         // The name becomes one path segment of a recursive delete; with a '/' it could reach outside the repository.

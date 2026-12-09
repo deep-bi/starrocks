@@ -165,6 +165,16 @@ public class AnalyzeDropSnapshotTest {
         analyzeFail("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP IN ('2018-05-05-15-34-26');");
     }
 
+    // TC-351: the second condition on a column replaced the first, so a timestamp range dropped everything up to its
+    // upper end, and two names dropped only the last one.
+    @Test
+    public void testDropSnapshotWithTwoConditionsOnOneColumnIsRefused() {
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP >= '2024-01-01-00-00-00' "
+                + "AND TIMESTAMP <= '2024-02-01-00-00-00';", "TIMESTAMP");
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'a' AND SNAPSHOT = 'b';", "SNAPSHOT");
+        analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'a' AND TIMESTAMP <= '2024-02-01-00-00-00';");
+    }
+
     // TC-343: the name becomes a path segment of a recursive delete, so a '/' could reach outside the repository.
     @Test
     public void testDropSnapshotNameWithSlashIsRefused() {
