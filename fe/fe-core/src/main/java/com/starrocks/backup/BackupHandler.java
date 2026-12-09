@@ -615,6 +615,10 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + stmt.getLabel()
                     + "' can not be restored: " + filesStatus.getErrMsg());
         }
+        // Only an incremental's download tasks read the manifests; a full's would ride in every log entry of the job.
+        if (!jobInfo.isIncremental()) {
+            jobInfo.clearManifests();
+        }
 
         // Create a restore job
         RestoreJob restoreJob = null;

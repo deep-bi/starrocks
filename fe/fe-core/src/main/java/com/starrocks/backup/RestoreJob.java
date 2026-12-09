@@ -2205,6 +2205,8 @@ public class RestoreJob extends AbstractJob {
             releaseSnapshots();
 
             snapshotInfos.clear();
+            // The cancelled job stays in memory and in the image until it expires.
+            jobInfo.clearManifests();
             RestoreJobState curState = state;
             finishedTime = System.currentTimeMillis();
             state = RestoreJobState.CANCELLED;

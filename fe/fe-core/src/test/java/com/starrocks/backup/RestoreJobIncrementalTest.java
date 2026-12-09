@@ -257,6 +257,33 @@ public class RestoreJobIncrementalTest {
         Assertions.assertFalse(GsonUtils.GSON.toJson(job).contains(md5));
     }
 
+    // TC-358: a job cancelled before COMMIT is kept, and written to the image, until it expires.
+    @Test
+    public void cancelledRestoreLogsNoManifests() {
+        String md5 = "33333333333333333333333333333333";
+        RestoreJob job = downloadingJob("full", tabletId -> List.of(
+                new ManifestEntry(tabletId + "_0.dat." + md5, "full", false)));
+        Assertions.assertTrue(GsonUtils.GSON.toJson(job).contains(md5));
+
+        List<String> logged = Lists.newArrayList();
+        new Expectations() {
+            {
+                editLog.logRestoreJob((RestoreJob) any);
+                minTimes = 0;
+                result = new Delegate() {
+                    void logRestoreJob(RestoreJob loggedJob) {
+                        logged.add(GsonUtils.GSON.toJson(loggedJob));
+                    }
+                };
+            }
+        };
+        Assertions.assertTrue(job.cancel().ok());
+
+        Assertions.assertEquals(RestoreJobState.CANCELLED, job.getState());
+        Assertions.assertFalse(logged.isEmpty());
+        logged.forEach(entry -> Assertions.assertFalse(entry.contains(md5)));
+    }
+
     private static void finishDownload(RestoreJob job, DownloadTask task) {
         TFinishTaskRequest request = new TFinishTaskRequest(new TBackend("", 0, 1), TTaskType.DOWNLOAD,
                 task.getSignature(), new TStatus(TStatusCode.OK));

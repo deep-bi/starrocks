@@ -25,6 +25,7 @@ import com.starrocks.common.DdlException;
 import com.starrocks.metric.LongCounterMetric;
 import com.starrocks.metric.Metric;
 import com.starrocks.metric.MetricRepo;
+import com.starrocks.persist.OperationType;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.LocalMetastore;
@@ -328,6 +329,30 @@ public class BackupHandlerIncrementalTest {
 
         Assertions.assertTrue(handler.getJob(CatalogMocker.TEST_DB_ID) instanceof RestoreJob);
         Assertions.assertEquals(2, repoContent.listedRoots.size(), repoContent.listedRoots.toString());
+    }
+
+    // TC-358: only the download tasks of an incremental read the manifests; a full's would ride in every log entry of
+    // the job until COMMIT, and until the job expires if it is cancelled first.
+    @Test
+    public void restoreOfFullSnapshotChecksItsFilesThenLogsTheJobWithoutManifests() throws Exception {
+        restoreInfo = infoWith(SNAPSHOT, CatalogMocker.TEST_DB_NAME, 1);
+        Map<Long, List<ManifestEntry>> manifests = Maps.newHashMap();
+        for (long tabletId : restoreInfo.getManifests().keySet()) {
+            manifests.put(tabletId, Lists.newArrayList(
+                    new ManifestEntry(tabletId + "_0.dat." + MD5, SNAPSHOT, false),
+                    new ManifestEntry(tabletId + ".hdr." + MD5, SNAPSHOT, false)));
+        }
+        restoreInfo.setManifests(manifests);
+        repoContent.addManifestFiles(restoreInfo);
+
+        handler.process(new ConnectContext(), restore(SNAPSHOT));
+
+        Assertions.assertEquals(1, repoContent.listedRoots.size(), repoContent.listedRoots.toString());
+        RestoreJob logged = (RestoreJob) UtFrameUtils.PseudoJournalReplayer
+                .replayNextJournal(OperationType.OP_RESTORE_JOB_V2);
+        Assertions.assertFalse(logged.getJobInfo().getManifests().isEmpty());
+        logged.getJobInfo().getManifests().forEach((tabletId, manifest) ->
+                Assertions.assertTrue(manifest.isEmpty(), "tablet " + tabletId + " logged " + manifest));
     }
 
     private BackupJobInfo incrementalInfoWithManifests() throws IOException {
