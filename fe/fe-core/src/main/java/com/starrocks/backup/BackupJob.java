@@ -130,6 +130,7 @@ public class BackupJob extends AbstractJob {
     protected BackupJobState state;
 
     private boolean localFileMissing = false;
+    private boolean repositoryCheckFailed = false;
     // Not persisted, so every leader that takes the job deletes what earlier leaders uploaded: even one whose own
     // local files survived may find copies that another leader regenerated with different bytes.
     private boolean remoteCopiesToReplace = true;
@@ -410,7 +411,12 @@ public class BackupJob extends AbstractJob {
         // which is the final step of backup job. just retry it.
         // if it encounters some unrecoverable errors, just retry it until timeout.
         // The one exception is a local file that no longer exists: retrying cannot bring it back.
-        if (!status.ok() && (state != BackupJobState.UPLOAD_INFO || localFileMissing)) {
+        if (status.ok()) {
+            return;
+        }
+        boolean retrying = (state == BackupJobState.UPLOAD_INFO && !localFileMissing)
+                || (state == BackupJobState.SAVE_META && repositoryCheckFailed);
+        if (!retrying) {
             cancelInternal();
         }
     }
@@ -797,23 +803,43 @@ public class BackupJob extends AbstractJob {
                 .collect(Collectors.toCollection(TreeSet::new));
         for (String holder : holders) {
             Status st = repo.checkSnapshotInfoExists(holder);
-            if (!st.ok()) {
-                status = new Status(ErrCode.NOT_FOUND, "holder snapshot " + holder + " of incremental backup "
-                        + label + " is missing from repository " + repo.getName() + ": " + st.getErrMsg());
+            if (st.ok()) {
+                continue;
+            }
+            if (st.getErrCode() != ErrCode.NOT_FOUND) {
+                repositoryUnreachable(st, "the holder snapshot " + holder);
                 return;
             }
+            status = new Status(ErrCode.NOT_FOUND, "holder snapshot " + holder + " of incremental backup "
+                    + label + " is missing from repository " + repo.getName() + ": " + st.getErrMsg());
+            return;
         }
     }
 
     private void checkReusedFilesExist(BackupJobInfo newJobInfo) {
         Status st = repo.checkManifestFilesExist(newJobInfo, entry -> !entry.getHolder().equals(label));
-        if (!st.ok()) {
-            status = new Status(st.getErrCode(), "incremental backup " + label + " would reuse files that are gone: "
-                    + st.getErrMsg());
+        if (st.ok()) {
+            return;
         }
+        if (st.getErrCode() != ErrCode.NOT_FOUND) {
+            repositoryUnreachable(st, "the reused files");
+            return;
+        }
+        status = new Status(st.getErrCode(), "incremental backup " + label + " would reuse files that are gone: "
+                + st.getErrMsg());
+    }
+
+    // Every file is uploaded by now, so a repository that doesn't answer is retried, as in UPLOAD_INFO, rather than
+    // throwing the work away. Only a file that is really gone cancels.
+    private void repositoryUnreachable(Status st, String what) {
+        repositoryCheckFailed = true;
+        status = new Status(st.getErrCode(), "could not check " + what + " of incremental backup " + label
+                + " in repository " + repo.getName() + ", will retry: " + st.getErrMsg());
     }
 
     private void saveMetaInfo() {
+        status = Status.OK;
+        repositoryCheckFailed = false;
         BackupJobInfo newJobInfo;
         try {
             newJobInfo = BackupJobInfo.fromCatalog(createTime, label, dbName, dbId, backupMeta.getTables().values(),

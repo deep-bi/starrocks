@@ -134,6 +134,8 @@ public class BackupJobIncrementalTest {
     private final Set<String> unreadableSnapshots = Sets.newHashSet();
     // every file the bases' manifests name, unless a test removes one
     private final RepoContent repoContent = new RepoContent();
+    // when set, every listing of the repository fails with it (the repository can't be reached)
+    private Status listFailure;
     // the snapshots the repository lists as directories, with the local file served as each one's __info
     private final Map<String, String> repoInfoFiles = Maps.newTreeMap();
     private final Repository repo = new Repository(REPO_ID, "repo", false, "my_repo",
@@ -282,6 +284,9 @@ public class BackupJobIncrementalTest {
         new MockUp<BlobStorage>() {
             @Mock
             Status list(String remotePath, List<RemoteFile> result) {
+                if (listFailure != null) {
+                    return listFailure;
+                }
                 if (remotePath.endsWith("/" + Repository.PREFIX_SNAPSHOT_DIR + "*")) {
                     repoInfoFiles.keySet().forEach(label ->
                             result.add(new RemoteFile(Repository.PREFIX_SNAPSHOT_DIR + label, false, 0)));
@@ -295,6 +300,9 @@ public class BackupJobIncrementalTest {
 
             @Mock
             Status listRecursive(String remotePath, List<RemoteFile> result) {
+                if (listFailure != null) {
+                    return listFailure;
+                }
                 return repoContent.listRecursive(remotePath, result);
             }
 
@@ -994,6 +1002,49 @@ public class BackupJobIncrementalTest {
 
         Assertions.assertEquals(BackupJobState.FINISHED, resumed.getState(), resumed.getStatus().toString());
         Assertions.assertEquals(original, uploadedInfoContent);
+    }
+
+    // TC-347: every file is uploaded by now; a repository that doesn't answer for a while must not throw that away.
+    @Test
+    public void unreachableRepositoryInSaveMetaRetriesInsteadOfCancelling() throws Exception {
+        BackupJob job = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        runUntil(job, BackupJobState.SAVE_META);
+        listFailure = new Status(Status.ErrCode.COMMON_ERROR, "connection refused");
+
+        job.run();
+
+        Assertions.assertEquals(BackupJobState.SAVE_META, job.getState());
+        Assertions.assertFalse(job.getStatus().ok());
+        Assertions.assertFalse(job.getStatus().getErrMsg().contains("is missing"), job.getStatus().toString());
+        Assertions.assertTrue(job.getStatus().getErrMsg().contains("connection refused"), job.getStatus().toString());
+
+        listFailure = null;
+        job.run();
+
+        Assertions.assertTrue(job.getStatus().ok(), job.getStatus().toString());
+        Assertions.assertEquals(BackupJobState.UPLOAD_INFO, job.getState());
+    }
+
+    // TC-347: the holders answered, then the listing of the reused files failed.
+    @Test
+    public void unreachableRepositoryDuringTheReusedFileCheckRetriesInsteadOfCancelling() throws Exception {
+        BackupJob job = incrementalJob(TBL2, baseOf(TBL2, null, copy -> { }, info -> { }));
+        PhysicalPartition p1 = physicalPartition(TBL2, P1);
+        p1.setVisibleVersion(p1.getVisibleVersion() + 1, p1.getVisibleVersionTime() + 1);
+        runUntil(job, BackupJobState.SAVE_META);
+        repoContent.listFailure = new Status(Status.ErrCode.COMMON_ERROR, "connection reset");
+
+        job.run();
+
+        Assertions.assertEquals(BackupJobState.SAVE_META, job.getState());
+        Assertions.assertTrue(job.getStatus().getErrMsg().contains("connection reset"), job.getStatus().toString());
+
+        repoContent.listFailure = null;
+        job.run();
+
+        Assertions.assertEquals(BackupJobState.UPLOAD_INFO, job.getState(), job.getStatus().toString());
     }
 
     // TC-320: p2 is unchanged, so its tablets reuse every base file; one of them is gone from FULL.

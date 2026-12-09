@@ -36,6 +36,8 @@ class RepoContent {
 
     private final Map<String, Set<String>> filesByRoot = Maps.newHashMap();
     final List<String> listedRoots = Lists.newArrayList();
+    // when set, every recursive listing fails with it
+    Status listFailure;
 
     void addManifestFiles(BackupJobInfo info) {
         for (BackupTableInfo table : info.tables.values()) {
@@ -66,6 +68,9 @@ class RepoContent {
 
     Status listRecursive(String remotePath, List<RemoteFile> result) {
         listedRoots.add(remotePath);
+        if (listFailure != null) {
+            return listFailure;
+        }
         Matcher matcher = HOLDER_ROOT.matcher(remotePath);
         if (!matcher.matches()) {
             throw new IllegalStateException("not a holder's content dir: " + remotePath);
