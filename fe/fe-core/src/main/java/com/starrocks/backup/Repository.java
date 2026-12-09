@@ -383,6 +383,136 @@ public class Repository implements Writable, GsonPostProcessable {
         return Status.OK;
     }
 
+    // Delete a specific snapshot by name
+    public Status deleteSnapshot(String snapshotName) {
+        if (Strings.isNullOrEmpty(snapshotName)) {
+            return new Status(ErrCode.COMMON_ERROR, "Snapshot name cannot be empty");
+        }
+
+        String snapshotPath = Joiner.on(PATH_DELIMITER).join(location, joinPrefix(prefixRepo, name),
+                                                            joinPrefix(PREFIX_SNAPSHOT_DIR, snapshotName));
+
+        LOG.info("Deleting snapshot '{}' at path: {}", snapshotName, snapshotPath);
+
+        // A snapshot counts as complete while it has an __info file, so those go first: a delete that stops midway
+        // then leaves a snapshot that is visibly incomplete, not one that looks restorable with data missing.
+        Status infoStatus = deleteUploadedCopies(assembleJobInfoFilePath(snapshotName, -1));
+        if (!infoStatus.ok()) {
+            return new Status(infoStatus.getErrCode(), "Failed to delete the __info files of snapshot '"
+                    + snapshotName + "', nothing else was deleted: " + infoStatus.getErrMsg());
+        }
+
+        // Delete directory contents recursively
+        Status deleteStatus = storage.delete(snapshotPath);
+        if (!deleteStatus.ok()) {
+            LOG.warn("Recursive delete returned error for '{}': {}", snapshotName, deleteStatus.getErrMsg());
+        }
+
+        // On S3, the recursive delete removes contents but may leave the directory
+        // marker (a 0-byte object with trailing '/'). Clean up any remaining objects
+        // and the marker explicitly.
+        List<RemoteFile> remaining = Lists.newArrayList();
+        Status listSt = storage.list(snapshotPath + PATH_DELIMITER + "*", remaining);
+        if (listSt.ok() && !remaining.isEmpty()) {
+            for (RemoteFile file : remaining) {
+                String filePath = snapshotPath + PATH_DELIMITER + file.getName();
+                Status delSt = storage.delete(filePath);
+                if (!delSt.ok()) {
+                    LOG.warn("Failed to delete remaining file '{}': {}", filePath, delSt.getErrMsg());
+                }
+            }
+        }
+
+        Status markerSt = storage.delete(snapshotPath + PATH_DELIMITER);
+        if (!markerSt.ok()) {
+            LOG.warn("Failed to delete directory marker for '{}': {}", snapshotName, markerSt.getErrMsg());
+        }
+
+        // Verify the snapshot directory is actually gone
+        Status verifySt = storage.checkPathExist(snapshotPath);
+        if (verifySt.ok()) {
+            LOG.error("Snapshot directory '{}' still exists after deletion", snapshotPath);
+            return new Status(ErrCode.COMMON_ERROR,
+                            "Failed to fully remove snapshot '" + snapshotName
+                            + "': directory still exists after deletion");
+        }
+        if (verifySt.getErrCode() != ErrCode.NOT_FOUND) {
+            LOG.error("Failed to verify deletion of '{}': {}", snapshotName, verifySt.getErrMsg());
+            return new Status(ErrCode.COMMON_ERROR,
+                            "Failed to verify snapshot deletion '" + snapshotName
+                            + "': " + verifySt.getErrMsg());
+        }
+
+        LOG.info("Successfully deleted snapshot '{}'", snapshotName);
+        return Status.OK;
+    }
+
+    // Delete snapshots based on timestamp filter
+    // A snapshot matches when any of its versions does, so it is dropped whole.
+    public Status findSnapshotsByTimestamp(String operator, String timestamp, List<String> matches) {
+        if (Strings.isNullOrEmpty(operator) || Strings.isNullOrEmpty(timestamp)) {
+            return new Status(ErrCode.COMMON_ERROR, "Operator and timestamp cannot be empty");
+        }
+
+        if (!operator.equals("<=") && !operator.equals(">=")) {
+            return new Status(ErrCode.COMMON_ERROR, "Invalid operator: " + operator + ". Only <= and >= are supported");
+        }
+
+        List<String> allSnapshots = Lists.newArrayList();
+        Status st = listSnapshots(allSnapshots);
+        if (!st.ok()) {
+            return new Status(ErrCode.COMMON_ERROR, "Failed to list snapshots: " + st.getErrMsg());
+        }
+
+        for (String snapshotName : allSnapshots) {
+            try {
+                // Get snapshot info to extract timestamp
+                List<String> snapshotInfo = getSnapshotInfo(snapshotName, null);
+                if (snapshotInfo.size() < 3 || snapshotInfo.get(2).equals("ERROR: no snapshot")) {
+                    LOG.warn("Skipping snapshot '{}' due to missing or invalid info", snapshotName);
+                    continue;
+                }
+
+                String snapshotTimestamps = snapshotInfo.get(1); // This contains all timestamps for the snapshot
+                if (Strings.isNullOrEmpty(snapshotTimestamps) || snapshotTimestamps.equals(FeConstants.NULL_STRING)) {
+                    LOG.warn("Skipping snapshot '{}' due to missing timestamp info", snapshotName);
+                    continue;
+                }
+
+                // Parse timestamps (could be multiple, separated by newlines)
+                String[] timestamps = snapshotTimestamps.split("\n");
+                boolean shouldDelete = false;
+
+                for (String ts : timestamps) {
+                    if (ts.startsWith("Invalid:")) {
+                        continue;
+                    }
+
+                    // Compare timestamp
+                    if (operator.equals("<=")) {
+                        if (ts.compareTo(timestamp) <= 0) {
+                            shouldDelete = true;
+                            break;
+                        }
+                    } else if (operator.equals(">=")) {
+                        if (ts.compareTo(timestamp) >= 0) {
+                            shouldDelete = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (shouldDelete) {
+                    matches.add(snapshotName);
+                }
+            } catch (Exception e) {
+                return new Status(ErrCode.COMMON_ERROR,
+                        "Failed to read the timestamps of snapshot '" + snapshotName + "': " + e.getMessage());
+            }
+        }
+        return Status.OK;
+    }
+
     //
     public boolean prepareSnapshotInfo() {
         return false;
@@ -474,14 +604,20 @@ public class Repository implements Writable, GsonPostProcessable {
     // __info in the repository, so only the detailed SHOW SNAPSHOT asks for it. A snapshot whose __info can't be
     // read (still running, or broken) goes to unknown with the reason: it may be a dependent.
     private List<String> getDependents(String label, Map<String, String> unknown) {
+        return getDependentsOutside(Set.of(label), unknown).getOrDefault(label, List.of());
+    }
+
+    // For each target, the snapshots outside the targets whose manifests name it as the holder of a file, sorted;
+    // targets nothing points into are left out. Reads every other snapshot's __info once.
+    public Map<String, List<String>> getDependentsOutside(Set<String> targets, Map<String, String> unknown) {
         List<String> snapshotNames = Lists.newArrayList();
         Status st = listSnapshots(snapshotNames);
         if (!st.ok()) {
             throw new SemanticException("Failed to list snapshot in repo: " + name + ", err: " + st.getErrMsg());
         }
-        List<String> dependents = Lists.newArrayList();
+        Map<String, List<String>> dependents = Maps.newTreeMap();
         for (String snapshotName : snapshotNames) {
-            if (snapshotName.equals(label)) {
+            if (targets.contains(snapshotName)) {
                 continue;
             }
             List<BackupJobInfo> infos = Lists.newArrayList();
@@ -490,14 +626,17 @@ public class Repository implements Writable, GsonPostProcessable {
                 unknown.put(snapshotName, infoStatus.getErrMsg());
                 continue;
             }
-            boolean pointsHere = infos.get(0).getManifests().values().stream()
+            Set<String> holders = infos.get(0).getManifests().values().stream()
                     .flatMap(List::stream)
-                    .anyMatch(entry -> entry.getHolder().equals(label));
-            if (pointsHere) {
-                dependents.add(snapshotName);
+                    .map(ManifestEntry::getHolder)
+                    .collect(Collectors.toSet());
+            for (String target : targets) {
+                if (holders.contains(target)) {
+                    dependents.computeIfAbsent(target, k -> Lists.newArrayList()).add(snapshotName);
+                }
             }
         }
-        Collections.sort(dependents);
+        dependents.values().forEach(Collections::sort);
         return dependents;
     }
 

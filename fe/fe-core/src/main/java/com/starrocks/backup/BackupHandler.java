@@ -86,6 +86,7 @@ import com.starrocks.sql.ast.CancelBackupStmt;
 import com.starrocks.sql.ast.CatalogRef;
 import com.starrocks.sql.ast.CreateRepositoryStmt;
 import com.starrocks.sql.ast.DropRepositoryStmt;
+import com.starrocks.sql.ast.DropSnapshotStmt;
 import com.starrocks.sql.ast.FunctionRef;
 import com.starrocks.sql.ast.PartitionRef;
 import com.starrocks.sql.ast.RestoreStmt;
@@ -103,6 +104,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -648,6 +650,195 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
         dbIdToBackupOrRestoreJob.put(dbId, restoreJob);
 
         LOG.info("finished to submit restore job: {}", restoreJob);
+    }
+
+    // Process DROP SNAPSHOT statement
+    public void dropSnapshot(DropSnapshotStmt stmt) throws DdlException {
+        // Check if repo exist
+        String repoName = stmt.getRepoName();
+        Repository repository = repoMgr.getRepo(repoName);
+        if (repository == null) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + repoName + " does not exist");
+        }
+
+        if (repository.isReadOnly()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + repository.getName()
+                    + " is read only");
+        }
+
+        // Try to get sequence lock to ensure no concurrent backup/restore operations
+        tryLock();
+        try {
+            Status status;
+            Set<String> targets = targetsOf(repository, stmt);
+            checkNoRunningJobNeeds(repository, targets);
+            if (!stmt.isForce()) {
+                checkNothingKeptDependsOn(repository, targets);
+            }
+
+            if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
+                // Drop specific snapshot
+                status = repository.deleteSnapshot(stmt.getSnapshotName());
+                if (!status.ok()) {
+                    ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                            "Failed to drop snapshot '" + stmt.getSnapshotName() + "': " + status.getErrMsg());
+                }
+                LOG.info("Successfully dropped snapshot '{}' from repository '{}'", stmt.getSnapshotName(), repoName);
+            } else if (!stmt.getSnapshotNames().isEmpty()) {
+                deleteSnapshots(repository, stmt.getSnapshotNames());
+            } else if (!Strings.isNullOrEmpty(stmt.getTimestamp()) && !Strings.isNullOrEmpty(stmt.getTimestampOperator())) {
+                if (targets.isEmpty()) {
+                    ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "No snapshot in repository " + repoName
+                            + " has a timestamp " + stmt.getTimestampOperator() + " " + stmt.getTimestamp());
+                }
+                // The matches the checks above looked at, not a second listing that could differ from them.
+                deleteSnapshots(repository, targets);
+            } else {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                        "Must specify snapshot name or timestamp filter for DROP SNAPSHOT");
+            }
+        } finally {
+            seqlock.unlock();
+        }
+    }
+
+    // Every snapshot is attempted even if some fail, then the failures are reported together.
+    private void deleteSnapshots(Repository repository, Collection<String> snapshotNames) throws DdlException {
+        int successCount = 0;
+        int failCount = 0;
+        for (String snapshotName : snapshotNames) {
+            Status status = repository.deleteSnapshot(snapshotName);
+            if (status.ok()) {
+                successCount++;
+            } else {
+                failCount++;
+                LOG.warn("Failed to drop snapshot '{}' from repository '{}': {}",
+                        snapshotName, repository.getName(), status.getErrMsg());
+            }
+        }
+        LOG.info("Dropped {} snapshots successfully, {} failed from repository '{}'",
+                successCount, failCount, repository.getName());
+        if (failCount > 0) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Failed to drop " + failCount + " out of " + (successCount + failCount) + " snapshots");
+        }
+    }
+
+    // An incremental snapshot's manifests point at files held by its base and the snapshots before it, so
+    // dropping one of those leaves the incremental unrestorable. A snapshot whose __info can't be read may be
+    // such an incremental too.
+    private Set<String> targetsOf(Repository repository, DropSnapshotStmt stmt) throws DdlException {
+        Set<String> targets = Sets.newTreeSet();
+        if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
+            targets.add(stmt.getSnapshotName());
+        } else if (!stmt.getSnapshotNames().isEmpty()) {
+            targets.addAll(stmt.getSnapshotNames());
+        } else if (!Strings.isNullOrEmpty(stmt.getTimestamp()) && !Strings.isNullOrEmpty(stmt.getTimestampOperator())) {
+            List<String> matches = Lists.newArrayList();
+            Status st = repository.findSnapshotsByTimestamp(stmt.getTimestampOperator(), stmt.getTimestamp(), matches);
+            if (!st.ok()) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                        "Failed to drop snapshots with timestamp filter: " + st.getErrMsg());
+            }
+            targets.addAll(matches);
+        }
+        return targets;
+    }
+
+    // FORCE doesn't apply: a running backup whose own files or reused files are deleted under it still finishes,
+    // and nothing would tell that its snapshot can't be restored; a running restore would read a partial snapshot.
+    // A backup's own upload dir may not exist yet, so no __info in the repository lists it as a dependent.
+    private void checkNoRunningJobNeeds(Repository repository, Set<String> targets) throws DdlException {
+        List<String> needs = Lists.newArrayList();
+        for (AbstractJob job : dbIdToBackupOrRestoreJob.values()) {
+            if (job.isDone() || job.getRepoId() != repository.getId()) {
+                continue;
+            }
+            if (job instanceof BackupJob) {
+                BackupJob backup = (BackupJob) job;
+                if (targets.contains(backup.getLabel())) {
+                    needs.add("'" + backup.getLabel() + "' is the snapshot of running backup '" + backup.getLabel()
+                            + "' (CANCEL BACKUP)");
+                }
+                for (String holder : Sets.intersection(targets, holdersOf(backup))) {
+                    needs.add("'" + holder + "' holds files that running backup '" + backup.getLabel()
+                            + "' reuses (CANCEL BACKUP)");
+                }
+            } else if (job instanceof RestoreJob) {
+                RestoreJob restore = (RestoreJob) job;
+                for (String snapshot : Sets.intersection(targets, snapshotsReadBy(restore))) {
+                    needs.add("'" + snapshot + "' is read by running restore of snapshot '" + restore.getLabel()
+                            + "' (CANCEL RESTORE)");
+                }
+            }
+        }
+        if (!needs.isEmpty()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Can not drop snapshots a running job "
+                    + "needs: " + String.join("; ", needs) + ". Wait for the job to end, or CANCEL it first");
+        }
+    }
+
+    // The base, and the older snapshots holding the files it reuses: named by the base's manifests until the
+    // uploads end, and by the job's own manifests from then on.
+    private static Set<String> holdersOf(BackupJob backup) {
+        Set<String> holders = Sets.newHashSet();
+        IncrementalBase base = backup.getIncrementalBase();
+        if (base == null) {
+            return holders;
+        }
+        holders.add(base.getLabel());
+        holders.addAll(base.getHolders());
+        holders.addAll(holdersIn(backup.getTabletManifests()));
+        holders.remove(backup.getLabel());
+        return holders;
+    }
+
+    private static Set<String> snapshotsReadBy(RestoreJob restore) {
+        Set<String> snapshots = Sets.newHashSet(restore.getLabel());
+        BackupJobInfo jobInfo = restore.getJobInfo();
+        if (jobInfo != null) {
+            snapshots.addAll(holdersIn(jobInfo.getManifests()));
+        }
+        return snapshots;
+    }
+
+    private static Set<String> holdersIn(Map<Long, List<ManifestEntry>> manifests) {
+        return manifests.values().stream()
+                .flatMap(List::stream)
+                .map(ManifestEntry::getHolder)
+                .collect(Collectors.toSet());
+    }
+
+    private void checkNothingKeptDependsOn(Repository repository, Set<String> targets) throws DdlException {
+        if (targets.isEmpty()) {
+            return;
+        }
+
+        Map<String, String> unknown = Maps.newTreeMap();
+        Map<String, List<String>> dependents = repository.getDependentsOutside(targets, unknown);
+        unknown.keySet().removeIf(label -> hasNoInfo(repository, label));
+        if (!dependents.isEmpty()) {
+            String list = dependents.entrySet().stream()
+                    .map(entry -> "'" + entry.getKey() + "' is needed by " + String.join(", ", entry.getValue()))
+                    .collect(Collectors.joining("; "));
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Can not drop snapshots other snapshots "
+                    + "depend on: " + list + ". Drop those too, or add FORCE to drop anyway and leave them "
+                    + "unrestorable");
+        }
+        if (!unknown.isEmpty()) {
+            String list = unknown.entrySet().stream()
+                    .map(entry -> "'" + entry.getKey() + "' (" + entry.getValue() + ")")
+                    .collect(Collectors.joining(", "));
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Can not tell whether these snapshots "
+                    + "depend on the ones to drop: " + list + ". Add FORCE to drop anyway");
+        }
+    }
+
+    // A backup writes its __info last, so a label with none was cancelled or is still running. A cancelled one keeps
+    // its dir for good and points at nothing a restore could use; what a running one needs, checkNoRunningJobNeeds
+    // already knew from the job itself.
+    private static boolean hasNoInfo(Repository repository, String label) {
+        return repository.checkSnapshotInfoExists(label).getErrCode() == Status.ErrCode.NOT_FOUND;
     }
 
     protected BackupMeta downloadAndDeserializeMetaInfo(BackupJobInfo jobInfo, Repository repo, RestoreStmt stmt) {

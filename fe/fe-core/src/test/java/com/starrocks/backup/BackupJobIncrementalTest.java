@@ -868,6 +868,27 @@ public class BackupJobIncrementalTest {
         Assertions.assertEquals(List.of(), dependents("inc2"));
     }
 
+    // TC-330: full <- inc1 <- inc2, and full <- inc1b.
+    @Test
+    public void dependentsOutsideATargetSetAreTheSnapshotsKeptThatPointIntoIt() throws Exception {
+        Map<String, List<String>> holdersBySnapshot = Map.of(
+                FULL, List.of(FULL),
+                "inc1", List.of(FULL, "inc1"),
+                "inc1b", List.of(FULL),
+                "inc2", List.of("inc1", "inc2"));
+        for (Map.Entry<String, List<String>> snapshot : holdersBySnapshot.entrySet()) {
+            repoInfoFiles.put(snapshot.getKey(), writeInfo(snapshot.getKey(), snapshot.getValue()));
+        }
+
+        Map<String, String> unknown = Maps.newHashMap();
+        Assertions.assertEquals(Map.of(FULL, List.of("inc1", "inc1b")),
+                repo.getDependentsOutside(Set.of(FULL), unknown));
+        Assertions.assertEquals(Map.of(FULL, List.of("inc1b"), "inc1", List.of("inc2")),
+                repo.getDependentsOutside(Set.of(FULL, "inc1"), unknown));
+        Assertions.assertEquals(Map.of(), repo.getDependentsOutside(Set.of(FULL, "inc1", "inc1b", "inc2"), unknown));
+        Assertions.assertEquals(Map.of(), unknown);
+    }
+
     // TC-324: "broken" lists an __info that can't be downloaded; "running" has no __info yet.
     @Test
     public void detailedShowSnapshotListsSnapshotsItCannotReadAsDependentsUnknown() throws Exception {
