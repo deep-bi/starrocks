@@ -75,15 +75,10 @@ public class BackupHandlerDropSnapshotTest {
             }
 
             @Mock
-            public Status deleteSnapshotsByTimestamp(String operator, String timestamp) {
-                timestampCalls.add(operator + " " + timestamp);
-                return timestampStatus;
-            }
-
-            @Mock
             public Status findSnapshotsByTimestamp(String operator, String timestamp, List<String> matches) {
+                timestampCalls.add(operator + " " + timestamp);
                 matches.addAll(timestampMatches);
-                return Status.OK;
+                return timestampStatus;
             }
 
             @Mock
@@ -137,7 +132,7 @@ public class BackupHandlerDropSnapshotTest {
         byTimestamp.setTimestampOperator("<=");
         byTimestamp.setTimestamp("2026-01-01-00-00-00");
         assertRefused(byTimestamp, "full", "inc1, inc2");
-        Assertions.assertTrue(timestampCalls.isEmpty());
+        Assertions.assertEquals(List.of("<= 2026-01-01-00-00-00"), timestampCalls);
     }
 
     // TC-329
@@ -182,15 +177,90 @@ public class BackupHandlerDropSnapshotTest {
 
     // TC-336: a backup still running may be an incremental on the snapshot to drop.
     @Test
-    public void testBackupStillRunningBlocksTheDrop() throws Exception {
+    public void testRunningBackupThatDoesNotNeedTheTargetDoesNotBlockTheDrop() throws Exception {
+        // Amended by TC-353: what a running backup needs is known from the job itself (TC-342), so its label having
+        // no __info yet no longer blocks every drop and no longer sends the user to FORCE.
         unreadable.put("running", "no __info file for snapshot running");
         withoutInfo.add("running");
-        handler.dbIdToBackupOrRestoreJob.put(20000L,
-                new BackupJob("running", 20000, "db", null, 3600000, null, repos.get(REPO).getId()));
+        handler.dbIdToBackupOrRestoreJob.put(20000L, runningBackup("running", "other_base"));
         DropSnapshotStmt stmt = stmt(REPO);
         stmt.setSnapshotName("full");
 
-        assertRefused(stmt, "running");
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("full"), deletedSnapshots);
+    }
+
+    // TC-342 (d): the files a running incremental reuses can sit in snapshots older than its base: the holders named
+    // by the base's manifests before the uploads end, and by the job's own manifests after.
+    @Test
+    public void testOlderHolderOfARunningIncrementalCanNotBeDroppedEvenWithForce() throws Exception {
+        BackupJob job = runningBackup("inc", "base");
+        Map<Long, List<ManifestEntry>> baseManifests = Deencapsulation.getField(job.getIncrementalBase(), "manifests");
+        baseManifests.put(1L, List.of(new ManifestEntry("1_0.dat.md5", "h0", false)));
+        job.getTabletManifests().put(2L, List.of(new ManifestEntry("2_0.dat.md5", "h1", false)));
+        handler.dbIdToBackupOrRestoreJob.put(20000L, job);
+        for (String holder : List.of("h0", "h1")) {
+            for (boolean force : new boolean[] {false, true}) {
+                DropSnapshotStmt stmt = stmt(REPO);
+                stmt.setSnapshotName(holder);
+                stmt.setForce(force);
+
+                assertRefusedForARunningBackup(stmt, holder, "inc");
+            }
+        }
+    }
+
+    // TC-349: a restore reads the snapshot it restores, and an incremental one also the snapshots holding its files.
+    @Test
+    public void testSnapshotsARunningRestoreReadsCanNotBeDroppedEvenWithForce() throws Exception {
+        handler.dbIdToBackupOrRestoreJob.put(20000L, restoreOf("snap", "h0", RestoreJob.RestoreJobState.DOWNLOADING));
+        for (String target : List.of("snap", "h0")) {
+            for (boolean force : new boolean[] {false, true}) {
+                DropSnapshotStmt stmt = stmt(REPO);
+                stmt.setSnapshotName(target);
+                stmt.setForce(force);
+
+                assertRefusedForARunningBackup(stmt, target, "restore", "snap");
+            }
+        }
+    }
+
+    // TC-349
+    @Test
+    public void testFinishedRestoreDoesNotBlockTheDrop() throws Exception {
+        handler.dbIdToBackupOrRestoreJob.put(20000L, restoreOf("snap", "h0", RestoreJob.RestoreJobState.FINISHED));
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.addSnapshotName("snap");
+        stmt.addSnapshotName("h0");
+
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("snap", "h0"), deletedSnapshots);
+    }
+
+    // A restore of snapshot `label`, one tablet of which reads a file held by `holder`.
+    private RestoreJob restoreOf(String label, String holder, RestoreJob.RestoreJobState state) {
+        BackupJobInfo.BackupTabletInfo tablet = new BackupJobInfo.BackupTabletInfo();
+        tablet.id = 1;
+        tablet.files = List.of(new ManifestEntry("1_0.dat.md5", holder, false));
+        BackupJobInfo.BackupIndexInfo index = new BackupJobInfo.BackupIndexInfo();
+        index.tablets.add(tablet);
+        BackupJobInfo.BackupPartitionInfo partition = new BackupJobInfo.BackupPartitionInfo();
+        partition.indexes.put("t", index);
+        BackupJobInfo.BackupTableInfo table = new BackupJobInfo.BackupTableInfo();
+        table.partitions.put("p", partition);
+        BackupJobInfo info = new BackupJobInfo();
+        info.name = label;
+        info.baseSnapshot = holder;
+        info.tables.put("t", table);
+
+        RestoreJob job = new RestoreJob();
+        Deencapsulation.setField(job, "label", label);
+        Deencapsulation.setField(job, "repoId", repos.get(REPO).getId());
+        Deencapsulation.setField(job, "jobInfo", info);
+        Deencapsulation.setField(job, "state", state);
+        return job;
     }
 
     // TC-342 (a): the running backup would finish without the files the drop deleted.
@@ -250,7 +320,7 @@ public class BackupHandlerDropSnapshotTest {
         for (String expected : expectedInMessage) {
             Assertions.assertTrue(e.getMessage().contains(expected), e.getMessage());
         }
-        Assertions.assertTrue(e.getMessage().contains("CANCEL BACKUP"), e.getMessage());
+        Assertions.assertTrue(e.getMessage().contains("CANCEL "), e.getMessage());
         Assertions.assertTrue(deletedSnapshots.isEmpty(), deletedSnapshots.toString());
         Assertions.assertFalse(isSeqLockHeld());
     }
@@ -347,8 +417,10 @@ public class BackupHandlerDropSnapshotTest {
         Assertions.assertTrue(deletedSnapshots.isEmpty());
     }
 
+    // TC-350: the snapshots deleted are exactly the ones the dependency checks looked at, found by one listing.
     @Test
-    public void testDropSnapshotByTimestampSuccess() throws Exception {
+    public void testDropSnapshotByTimestampDeletesExactlyTheCheckedMatches() throws Exception {
+        timestampMatches.addAll(List.of("old1", "old2"));
         DropSnapshotStmt stmt = stmt(REPO);
         stmt.setTimestampOperator("<=");
         stmt.setTimestamp("2024-01-01-12-00-00");
@@ -356,6 +428,18 @@ public class BackupHandlerDropSnapshotTest {
         handler.dropSnapshot(stmt);
 
         Assertions.assertEquals(List.of("<= 2024-01-01-12-00-00"), timestampCalls);
+        Assertions.assertEquals(List.of("old1", "old2"), deletedSnapshots);
+    }
+
+    // TC-350
+    @Test
+    public void testDropSnapshotByTimestampWithNoMatchFails() {
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setTimestampOperator("<=");
+        stmt.setTimestamp("2024-01-01-12-00-00");
+
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("No snapshot"), e.getMessage());
         Assertions.assertTrue(deletedSnapshots.isEmpty());
     }
 

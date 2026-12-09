@@ -394,6 +394,14 @@ public class Repository implements Writable, GsonPostProcessable {
 
         LOG.info("Deleting snapshot '{}' at path: {}", snapshotName, snapshotPath);
 
+        // A snapshot counts as complete while it has an __info file, so those go first: a delete that stops midway
+        // then leaves a snapshot that is visibly incomplete, not one that looks restorable with data missing.
+        Status infoStatus = deleteUploadedCopies(assembleJobInfoFilePath(snapshotName, -1));
+        if (!infoStatus.ok()) {
+            return new Status(infoStatus.getErrCode(), "Failed to delete the __info files of snapshot '"
+                    + snapshotName + "', nothing else was deleted: " + infoStatus.getErrMsg());
+        }
+
         // Delete directory contents recursively
         Status deleteStatus = storage.delete(snapshotPath);
         if (!deleteStatus.ok()) {
@@ -502,41 +510,6 @@ public class Repository implements Writable, GsonPostProcessable {
                         "Failed to read the timestamps of snapshot '" + snapshotName + "': " + e.getMessage());
             }
         }
-        return Status.OK;
-    }
-
-    public Status deleteSnapshotsByTimestamp(String operator, String timestamp) {
-        LOG.info("Deleting snapshots with timestamp {} {}", operator, timestamp);
-        List<String> matches = Lists.newArrayList();
-        Status st = findSnapshotsByTimestamp(operator, timestamp, matches);
-        if (!st.ok()) {
-            return st;
-        }
-
-        int deletedCount = 0;
-        int failedCount = 0;
-        for (String snapshotName : matches) {
-            Status deleteStatus = deleteSnapshot(snapshotName);
-            if (deleteStatus.ok()) {
-                deletedCount++;
-                LOG.info("Deleted snapshot '{}' based on timestamp filter", snapshotName);
-            } else {
-                failedCount++;
-                LOG.error("Failed to delete snapshot '{}': {}", snapshotName, deleteStatus.getErrMsg());
-            }
-        }
-
-        LOG.info("Timestamp-based deletion completed. Deleted: {}, Failed: {}", deletedCount, failedCount);
-
-        if (failedCount > 0) {
-            return new Status(ErrCode.COMMON_ERROR,
-                            "Deleted " + deletedCount + " snapshots, but " + failedCount + " deletions failed");
-        }
-
-        if (deletedCount == 0) {
-            return new Status(ErrCode.COMMON_ERROR, "No snapshots found matching the timestamp criteria");
-        }
-
         return Status.OK;
     }
 
