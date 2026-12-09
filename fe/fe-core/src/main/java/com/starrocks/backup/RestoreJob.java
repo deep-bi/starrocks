@@ -349,26 +349,25 @@ public class RestoreJob extends AbstractJob {
     }
 
     private void giveUpReplicaWithoutSnapshot(DirMoveTask task, TFinishTaskRequest request) {
-        long tabletId = task.getTabletId();
-        unfinishedSignatureToId.remove(task.getSignature());
-        taskProgress.remove(task.getSignature());
-        lostReplicas.computeIfAbsent(tabletId, k -> Sets.newHashSet()).add(task.getBackendId());
-        String reason = Joiner.on(",").join(request.getTask_status().getError_msgs());
-        if (tabletsWithoutReplicaToHoldTheData().contains(tabletId)) {
-            taskErrMsg.put(task.getSignature(), "tablet " + tabletId + " has no replica left that can take the "
-                    + "restored data: the snapshot dirs are gone (" + reason + ")");
-        } else {
-            taskErrMsg.remove(task.getSignature());
-        }
-        LOG.warn("replica of tablet {} on backend {} will be cloned instead of moved: {}. {}",
-                tabletId, task.getBackendId(), reason, this);
+        giveUpReplica(task.getSignature(), task.getTabletId(), task.getBackendId(),
+                Joiner.on(",").join(request.getTask_status().getError_msgs()));
     }
 
-    // Tablets whose every replica either lost its snapshot dir or is on a backend dropped from the cluster. A tablet
-    // whose target was dropped needs no data: dropping it is how an operator gets such a job out of COMMITTING.
-    private Set<Long> tabletsWithoutReplicaToHoldTheData() {
+    // Whether this leaves the tablet with no replica to take the data is worked out once per COMMITTING cycle, not
+    // per reply: a BE back after its snapshot dirs were swept answers NOT_FOUND for every replica it holds.
+    private void giveUpReplica(long signature, long tabletId, long backendId, String reason) {
+        unfinishedSignatureToId.remove(signature);
+        taskProgress.remove(signature);
+        taskErrMsg.remove(signature);
+        lostReplicas.computeIfAbsent(tabletId, k -> Sets.newHashSet()).add(backendId);
+        LOG.warn("replica of tablet {} on backend {} will be cloned instead of moved: {}. {}",
+                tabletId, backendId, reason, this);
+    }
+
+    // Tablets whose every replica either was given up or is on a backend dropped from the cluster. A tablet whose
+    // target was dropped needs no data: dropping it is how an operator gets such a job out of COMMITTING.
+    private Set<Long> tabletsWithoutReplicaToHoldTheData(Set<Long> droppedTargets) {
         SystemInfoService clusterInfo = globalStateMgr.getNodeMgr().getClusterInfo();
-        Set<Long> droppedTargets = droppedTargetTabletIds();
         Set<Long> tablets = Sets.newHashSet();
         for (long tabletId : lostReplicas.keySet()) {
             if (droppedTargets.contains(tabletId)) {
@@ -1895,10 +1894,19 @@ public class RestoreJob extends AbstractJob {
 
     // Under the job's monitor, like finishDirMoveTask: both change the moved and lost replicas and taskErrMsg.
     protected synchronized void waitingAllTabletsCommitted() {
-        skipMovesNoLongerNeeded();
+        Set<Long> droppedTargets = droppedTargetTabletIds();
+        skipMovesNoLongerNeeded(droppedTargets);
         logMovedReplicasIfDirsMayBeSwept();
+        Set<Long> stuck = tabletsWithoutReplicaToHoldTheData(droppedTargets);
+        for (long tabletId : lostReplicas.keySet()) {
+            if (stuck.contains(tabletId)) {
+                taskErrMsg.put(tabletId, "tablet " + tabletId + " has no replica left that can take the restored "
+                        + "data: the snapshot dirs are gone");
+            } else {
+                taskErrMsg.remove(tabletId);
+            }
+        }
         if (unfinishedSignatureToId.isEmpty()) {
-            Set<Long> stuck = tabletsWithoutReplicaToHoldTheData();
             if (!stuck.isEmpty()) {
                 LOG.warn("can't finish: no replica of tablets {} can take the restored data. {}", stuck, this);
                 return;
@@ -1934,8 +1942,7 @@ public class RestoreJob extends AbstractJob {
     // Waiting for these moves would block the job for good: a move into a tablet that was dropped can't succeed,
     // and a BE dropped from the cluster never does its moves. The dropped BE's replicas are still set to the
     // restored version when the job finishes, but their backend is gone, so the tablet scheduler clones them.
-    private void skipMovesNoLongerNeeded() {
-        Set<Long> droppedTargetTablets = droppedTargetTabletIds();
+    private void skipMovesNoLongerNeeded(Set<Long> droppedTargetTablets) {
         List<Long> skipped = Lists.newArrayList();
         unfinishedSignatureToId.forEach((signature, tabletId) -> {
             if (droppedTargetTablets.contains(tabletId)) {

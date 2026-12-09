@@ -96,6 +96,7 @@ import com.starrocks.type.Type;
 import mockit.Delegate;
 import mockit.Expectations;
 import mockit.Injectable;
+import mockit.Invocation;
 import mockit.Mock;
 import mockit.MockUp;
 import mockit.Mocked;
@@ -1517,6 +1518,29 @@ public class RestoreJobTest {
         cycle.join(60_000);
         Assertions.assertFalse(cycle.isAlive());
         Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+    }
+
+    // TC-361: a BE that comes back after its snapshot dirs were swept answers NOT_FOUND for every replica it holds;
+    // walking the whole restore for each answer would be quadratic, under the job's monitor and the db lock.
+    @Test
+    public void testNotFoundRepliesDoNotWalkTheFileMapping() {
+        List<DirMoveTask> tasks = committingJob(100000, TBL_TARGET, TBL_TARGET);
+        int[] walks = {0};
+        new MockUp<RestoreFileMapping>() {
+            @Mock
+            public Map<IdChain, IdChain> getMapping(Invocation invocation) {
+                walks[0]++;
+                return invocation.proceed();
+            }
+        };
+
+        tasks.forEach(task -> failMoveTask(task, TStatusCode.NOT_FOUND));
+        Assertions.assertEquals(0, walks[0]);
+
+        job.run();
+        Map<Long, String> taskErrMsg = Deencapsulation.getField(job, "taskErrMsg");
+        Assertions.assertTrue(taskErrMsg.values().stream()
+                .anyMatch(msg -> msg.contains(String.valueOf(CatalogMocker.TEST_TABLET0_ID))), taskErrMsg.toString());
     }
 
     // TC-327
