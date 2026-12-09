@@ -139,7 +139,7 @@ A file is reused only if the base snapshot has a file with the same name and con
 - Compaction rewrites data files. After a compaction, in particular a base compaction, the files it wrote are uploaded again, even if the rows are the same.
 - Each replica of a tablet has its own files. If the backup snapshots a different replica of a tablet than the base snapshot did, for example because a BE was down or decommissioned, all files of that tablet are uploaded again.
 
-Before an incremental backup writes its snapshot information, it checks that every file it reuses is still in the repository, listing each snapshot that holds files once. If a file is missing, for example because it was deleted by hand or by a storage lifecycle rule, the job is cancelled with an error that names the file and the snapshot that should hold it. Take a full backup to start a new chain.
+Before an incremental backup writes its snapshot information, it checks that every file it reuses is still in the repository, listing each snapshot that holds files once. If a file is missing, for example because it was deleted by hand or by a storage lifecycle rule, the job is cancelled with an error that names the file and the snapshot that should hold it. Take a full backup to start a new chain. If the repository cannot be reached during the check, the job retries it until the repository answers or the job times out. For a repository accessed through a broker, the check lists every directory of each snapshot separately, so it takes longer for snapshots with many tablets; the same applies to the check when a RESTORE statement is submitted.
 
 :::warning
 An incremental snapshot needs the snapshots that hold its files, which may be older than its base snapshot.
