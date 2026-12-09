@@ -1893,7 +1893,8 @@ public class RestoreJob extends AbstractJob {
         LOG.info("finished to send move dir tasks. num: {}. {}", batchTask.getTaskNum(), this);
     }
 
-    protected void waitingAllTabletsCommitted() {
+    // Under the job's monitor, like finishDirMoveTask: both change the moved and lost replicas and taskErrMsg.
+    protected synchronized void waitingAllTabletsCommitted() {
         skipMovesNoLongerNeeded();
         logMovedReplicasIfDirsMayBeSwept();
         if (unfinishedSignatureToId.isEmpty()) {

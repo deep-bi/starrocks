@@ -1499,6 +1499,26 @@ public class RestoreJobTest {
         return logged;
     }
 
+    // TC-359: the replies to the moves change movedReplicas, lostReplicas and taskErrMsg under the job's monitor, so
+    // the COMMITTING cycle, which reads and logs them, has to take it too.
+    @Test
+    public void testCommittingCycleWaitsForTheJobMonitor() throws Exception {
+        committingJob(100000, TBL_TARGET, TBL_TARGET);
+        Thread cycle = new Thread(job::run);
+        synchronized (job) {
+            cycle.start();
+            long deadline = System.currentTimeMillis() + 60_000;
+            while (cycle.getState() != Thread.State.BLOCKED && cycle.getState() != Thread.State.TERMINATED
+                    && System.currentTimeMillis() < deadline) {
+                Thread.onSpinWait();
+            }
+            Assertions.assertEquals(Thread.State.BLOCKED, cycle.getState());
+        }
+        cycle.join(60_000);
+        Assertions.assertFalse(cycle.isAlive());
+        Assertions.assertEquals(RestoreJobState.COMMITTING, job.getState());
+    }
+
     // TC-327
     @Test
     public void testTabletWithEverySnapshotGoneKeepsTheJobCommitting() {
