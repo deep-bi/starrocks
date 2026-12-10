@@ -869,13 +869,14 @@ void run_release_snapshot_task(const std::shared_ptr<ReleaseSnapshotAgentTaskReq
     unify_finish_agent_task(status_code, error_msgs, agent_task_req->task_type, agent_task_req->signature);
 }
 
-AgentStatus move_dir(TTabletId tablet_id, TSchemaHash schema_hash, const std::string& src, int64_t job_id,
-                     bool overwrite, std::vector<std::string>* error_msgs, ExecEnv* exec_env) {
+// A NOT_FOUND result means the snapshot dir is gone (swept by snapshot GC): the FE then gives up on this replica.
+TStatusCode::type move_dir(TTabletId tablet_id, TSchemaHash schema_hash, const std::string& src, int64_t job_id,
+                           bool overwrite, std::vector<std::string>* error_msgs, ExecEnv* exec_env) {
     TabletSharedPtr tablet = StorageEngine::instance()->tablet_manager()->get_tablet(tablet_id);
     if (tablet == nullptr) {
         LOG(INFO) << "Fail to get tablet_id=" << tablet_id << " schema hash=" << schema_hash;
         error_msgs->push_back("failed to get tablet");
-        return STARROCKS_TASK_REQUEST_ERROR;
+        return TStatusCode::RUNTIME_ERROR;
     }
 
     std::string dest_tablet_dir = tablet->schema_hash_path();
@@ -890,25 +891,23 @@ AgentStatus move_dir(TTabletId tablet_id, TSchemaHash schema_hash, const std::st
     if (!status.ok()) {
         LOG(WARNING) << "Fail to move job id=" << job_id << ", " << status.message();
         error_msgs->emplace_back(status.message());
-        return STARROCKS_INTERNAL_ERROR;
+        return status.is_not_found() ? TStatusCode::NOT_FOUND : TStatusCode::RUNTIME_ERROR;
     }
 
-    return STARROCKS_SUCCESS;
+    return TStatusCode::OK;
 }
 
 void run_move_dir_task(const std::shared_ptr<MoveDirAgentTaskRequest>& agent_task_req, ExecEnv* exec_env) {
     const TMoveDirReq& move_dir_req = agent_task_req->task_req;
     VLOG(1) << "Got move dir task signature=" << agent_task_req->signature << " job id=" << move_dir_req.job_id;
 
-    TStatusCode::type status_code = TStatusCode::OK;
     std::vector<std::string> error_msgs;
 
     // TODO: move dir
-    AgentStatus status = move_dir(move_dir_req.tablet_id, move_dir_req.schema_hash, move_dir_req.src,
-                                  move_dir_req.job_id, true /* TODO */, &error_msgs, exec_env);
+    TStatusCode::type status_code = move_dir(move_dir_req.tablet_id, move_dir_req.schema_hash, move_dir_req.src,
+                                             move_dir_req.job_id, true /* TODO */, &error_msgs, exec_env);
 
-    if (status != STARROCKS_SUCCESS) {
-        status_code = TStatusCode::RUNTIME_ERROR;
+    if (status_code != TStatusCode::OK) {
         LOG(WARNING) << "Fail to move dir=" << move_dir_req.src << " tablet id=" << move_dir_req.tablet_id
                      << " signature=" << agent_task_req->signature << " job id=" << move_dir_req.job_id;
         error_msgs.emplace_back("Fail to move dir=" + move_dir_req.src +

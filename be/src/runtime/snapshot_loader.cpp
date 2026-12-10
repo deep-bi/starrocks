@@ -34,7 +34,9 @@
 
 #include "runtime/snapshot_loader.h"
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <set>
 
@@ -440,6 +442,7 @@ Status SnapshotLoader::download(const std::map<std::string, std::string>& src_to
 Status SnapshotLoader::primary_key_move(const std::string& snapshot_path, const TabletSharedPtr& tablet,
                                         bool overwrite) {
     CHECK(tablet->updates() != nullptr);
+    std::lock_guard move_guard(tablet_move_lock(tablet->tablet_id()));
     std::string tablet_path = tablet->schema_hash_path();
     std::string store_path = tablet->data_dir()->path();
     LOG(INFO) << "begin to move snapshot files. from: " << snapshot_path << ", to: " << tablet_path
@@ -485,7 +488,7 @@ Status SnapshotLoader::primary_key_move(const std::string& snapshot_path, const 
         std::stringstream ss;
         ss << "snapshot path does not exist: " << snapshot_path;
         LOG(WARNING) << ss.str();
-        return Status::InternalError(ss.str());
+        return Status::NotFound(ss.str());
     }
 
     auto meta_file = strings::Substitute("$0/meta", snapshot_path);
@@ -565,9 +568,10 @@ Status SnapshotLoader::primary_key_move(const std::string& snapshot_path, const 
 
     RETURN_IF_ERROR(tablet->updates()->load_snapshot(snapshot_meta, true));
     tablet->updates()->remove_expired_versions(time(nullptr));
-    LOG(INFO) << "Loaded snapshot of tablet " << tablet->tablet_id() << ", removing directory " << snapshot_path;
-    auto st = fs::remove_all(snapshot_path);
-    LOG_IF(WARNING, !st.ok()) << "Fail to remove clone directory " << snapshot_path << ": " << st;
+    // The snapshot dir stays, as in move(): a new FE leader resends every move of a restore in COMMITTING, also
+    // to replicas that already moved, and the restore job releases the snapshot when it finishes (or snapshot GC
+    // sweeps it).
+    LOG(INFO) << "Loaded snapshot of tablet " << tablet->tablet_id() << " from " << snapshot_path;
     return Status::OK();
 }
 
@@ -578,6 +582,7 @@ Status SnapshotLoader::primary_key_move(const std::string& snapshot_path, const 
 //
 // MUST hold tablet's header lock, push lock, cumulative lock and base compaction lock
 Status SnapshotLoader::move(const std::string& snapshot_path, const TabletSharedPtr& tablet, bool overwrite) {
+    std::lock_guard move_guard(tablet_move_lock(tablet->tablet_id()));
     std::string tablet_path = tablet->schema_hash_path();
     std::string store_path = tablet->data_dir()->path();
     LOG(INFO) << "begin to move snapshot files. from: " << snapshot_path << ", to: " << tablet_path
@@ -623,7 +628,7 @@ Status SnapshotLoader::move(const std::string& snapshot_path, const TabletShared
         std::stringstream ss;
         ss << "snapshot path does not exist: " << snapshot_path;
         LOG(WARNING) << ss.str();
-        return Status::InternalError(ss.str());
+        return Status::NotFound(ss.str());
     }
 
     // rename the rowset ids and tabletid info in rowset meta
@@ -666,19 +671,16 @@ Status SnapshotLoader::move(const std::string& snapshot_path, const TabletShared
             }
             std::string full_src_path = snapshot_path + "/" + file;
             std::string full_dest_path = tablet_path + "/" + file;
-            if (_end_with(file, "ivt")) {
-                RETURN_IF_ERROR(FileSystem::Default()->rename_file(full_src_path, full_dest_path));
-                VLOG(2) << "link file from " << full_src_path << " to " << full_dest_path;
-                continue;
-            }
-            if (link(full_src_path.c_str(), full_dest_path.c_str()) != 0) {
-                LOG(WARNING) << "failed to link file from " << full_src_path << " to " << full_dest_path
-                             << ", err: " << std::strerror(errno);
+            Status linked = _link_file_or_dir(full_src_path, full_dest_path);
+            if (!linked.ok()) {
+                LOG(WARNING) << linked;
 
                 // clean the already linked files
+                std::error_code ec;
                 for (auto& linked_file : linked_files) {
-                    remove(linked_file.c_str());
+                    std::filesystem::remove_all(linked_file, ec);
                 }
+                std::filesystem::remove_all(full_dest_path, ec);
 
                 return Status::InternalError("move tablet failed");
             }
@@ -749,6 +751,38 @@ Status SnapshotLoader::move(const std::string& snapshot_path, const TabletShared
     LOG(INFO) << "finished to reload header of tablet: " << tablet_id;
 
     return status;
+}
+
+// Keyed by tablet id, not held by the Tablet: move() replaces the Tablet object, so a second move of the same
+// tablet would lock another one.
+std::mutex& SnapshotLoader::tablet_move_lock(int64_t tablet_id) {
+    static std::array<std::mutex, 64> locks;
+    return locks[static_cast<uint64_t>(tablet_id) % locks.size()];
+}
+
+// Hard links, also for a directory (a GIN index): renaming it out of the snapshot would leave a resent move of
+// the same snapshot without it.
+Status SnapshotLoader::_link_file_or_dir(const std::string& src, const std::string& dest) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(src, ec)) {
+        if (link(src.c_str(), dest.c_str()) != 0) {
+            return Status::InternalError(
+                    fmt::format("failed to link file from {} to {}: {}", src, dest, std::strerror(errno)));
+        }
+        return Status::OK();
+    }
+    if (!std::filesystem::create_directory(dest, ec) && ec) {
+        return Status::InternalError(fmt::format("failed to create dir {}: {}", dest, ec.message()));
+    }
+    std::filesystem::directory_iterator entries(src, ec);
+    if (ec) {
+        return Status::InternalError(fmt::format("failed to list dir {}: {}", src, ec.message()));
+    }
+    for (const auto& entry : entries) {
+        RETURN_IF_ERROR(_link_file_or_dir(entry.path().string(),
+                                          (std::filesystem::path(dest) / entry.path().filename()).string()));
+    }
+    return Status::OK();
 }
 
 bool SnapshotLoader::_end_with(const std::string& str, const std::string& match) {

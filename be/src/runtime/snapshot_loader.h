@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -73,7 +74,11 @@ public:
 
     Status primary_key_move(const std::string& snapshot_path, const TabletSharedPtr& tablet, bool overwrite);
 
+    static std::mutex& tablet_move_lock(int64_t tablet_id);
+
 private:
+    Status _link_file_or_dir(const std::string& src, const std::string& dest);
+
     Status _get_tablet_id_and_schema_hash_from_file_path(const std::string& src_path, int64_t* tablet_id,
                                                          int32_t* schema_hash);
 
