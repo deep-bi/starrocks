@@ -401,7 +401,16 @@ This topic introduces the following types of BE configurations:
 - Type: Boolean
 - Unit: -
 - Is mutable: No
-- Description: Whether to use the Poco HTTP client for the AWS SDK. `true` replaces the AWS SDK's default curl HTTP client with Poco. `false` uses the default curl client.
+- Description: Whether to use the Poco HTTP client for the AWS SDK. `true` replaces the AWS SDK's default curl HTTP client with Poco. `false` uses the default curl client. With `enable_fips_mode = true`, the BE or CN refuses to start if this is `true`, because the Poco client doesn't apply the certificate checks that FIPS mode enforces.
+- Introduced in: -
+
+### aws_sdk_tls_ca_file
+
+- Default: Empty string
+- Type: String
+- Unit: -
+- Is mutable: No
+- Description: Used only when `enable_fips_mode = true`. In FIPS mode, every AWS SDK HTTPS connection, including shared-data object storage, checks the server certificate and hostname. This sets the CA bundle file for those checks. If it is empty, the BE or CN uses the host's system CA bundle, such as `/etc/ssl/certs/ca-certificates.crt` or `/etc/pki/tls/certs/ca-bundle.crt`. Set it when the object store uses a private CA; the file must then contain every CA the node needs, including the public CAs for AWS endpoints. In FIPS mode the BE or CN refuses to start if the file set here can't be read, or if this is empty and no system CA bundle is found.
 - Introduced in: -
 
 ### object_storage_request_timeout_ms

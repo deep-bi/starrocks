@@ -155,6 +155,10 @@ class JavaRuntimeTest(unittest.TestCase):
                 shutil.copy2(ROOT / "bin" / name, home / "bin" / name)
             for name in ("be.conf", "cn.conf", "hadoop_env.sh", "java-fips.security"):
                 shutil.copy2(ROOT / "conf" / name, home / "conf" / name)
+            # the shipped conf turns FIPS mode on, and this home has no FIPS provider
+            for name in ("be.conf", "cn.conf"):
+                with open(home / "conf" / name, "a") as conf:
+                    conf.write("\nenable_fips_mode = false\n")
             for name in ("check-java-fips.py", "java-fips-pinned-dependencies.json"):
                 shutil.copy2(ROOT / "security" / name, home / "security" / name)
             (home / "lib/starrocks_be").write_text('#!/bin/bash\necho "native backend reached"\n')

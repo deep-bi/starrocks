@@ -36,6 +36,7 @@ set(EXEC_FILES
     s3/poco_http_client.cpp
     s3/poco_common.cpp
     s3/aws_md5_hash.cpp
+    s3/tls_verifying_http_client_factory.cpp
     fs_util.cpp
     bundle_file.cpp
     )

@@ -389,7 +389,16 @@ SELECT * FROM information_schema.be_configs [WHERE NAME LIKE "%<name_pattern>%"]
 - 类型：Boolean
 - 单位：-
 - 是否动态：否
-- 描述：是否为 AWS SDK 使用 Poco HTTP 客户端。`true` 表示使用 Poco 替换 AWS SDK 默认的 curl HTTP 客户端；`false` 表示使用默认的 curl 客户端。
+- 描述：是否为 AWS SDK 使用 Poco HTTP 客户端。`true` 表示使用 Poco 替换 AWS SDK 默认的 curl HTTP 客户端；`false` 表示使用默认的 curl 客户端。当 `enable_fips_mode = true` 时，如果此项为 `true`，BE 或 CN 将拒绝启动，因为 Poco 客户端不执行 FIPS 模式强制要求的证书校验。
+- 引入版本：-
+
+### aws_sdk_tls_ca_file
+
+- 默认值：空字符串
+- 类型：String
+- 单位：-
+- 是否动态：否
+- 描述：仅在 `enable_fips_mode = true` 时使用。FIPS 模式下，所有 AWS SDK HTTPS 连接（包括存算分离的对象存储）都会校验服务端证书和主机名。此项指定用于校验的 CA 证书文件。如果为空，BE 或 CN 将使用主机的系统 CA 证书文件，例如 `/etc/ssl/certs/ca-certificates.crt` 或 `/etc/pki/tls/certs/ca-bundle.crt`。当对象存储使用私有 CA 时需要设置此项，此时该文件必须包含节点所需的全部 CA，包括访问 AWS 端点所需的公共 CA。FIPS 模式下，如果此项指定的文件无法读取，或此项为空且找不到系统 CA 证书文件，BE 或 CN 将拒绝启动。
 - 引入版本：-
 
 ### object_storage_request_timeout_ms

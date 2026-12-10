@@ -270,6 +270,10 @@ if [[ "${fips_flag}" == "true" || "${fips_flag}" == "1" ]]; then
         fips_log "${fips_module} is newer than ${fips_module_cnf}. If startup fails the integrity check and fips.so came from a trusted build, delete ${fips_module_cnf} and start again."
     fi
     if [ ! -f "${fips_module_cnf}" ]; then
+        if [ ! -w "${STARROCKS_HOME}/conf" ]; then
+            fips_log "${fips_module_cnf} is missing and ${STARROCKS_HOME}/conf is not writable. Make it writable for the first start, generate the file as described in FIPS.md, or set enable_fips_mode = false."
+            exit 1
+        fi
         fips_log "generating ${fips_module_cnf} for this host"
         # the cli links the 3.1.2 libraries next to it, never the system libcrypto
         if ! LD_LIBRARY_PATH=${STARROCKS_HOME}/lib/openssl-fips ${fips_cli} fipsinstall -module ${fips_module} \

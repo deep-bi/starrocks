@@ -53,6 +53,9 @@ cp "$root/security/"{check-java-fips.py,java-fips-pinned-dependencies.json} "$se
 cp "$root/conf/"{java-fips.security,core-site.xml,hadoop_env.sh,be.conf,cn.conf} "$service/conf/"
 echo 'JAVA_OPTS="${JAVA_OPTS} -Xmx512m"' >> "$service/conf/be.conf"
 echo 'JAVA_OPTS="${JAVA_OPTS} -Xmx512m"' >> "$service/conf/cn.conf"
+# the shipped conf turns FIPS mode on, and this home has no FIPS provider
+echo 'enable_fips_mode = false' >> "$service/conf/be.conf"
+echo 'enable_fips_mode = false' >> "$service/conf/cn.conf"
 cp "$work_dir/native-jvm" "$service/lib/starrocks_be"
 cp -R "$root/java-extensions/hadoop-lib/target/hadoop-lib" "$service/lib/hadoop/common"
 cp "$root/java-extensions/java-utils/target/starrocks-java-utils.jar" \
