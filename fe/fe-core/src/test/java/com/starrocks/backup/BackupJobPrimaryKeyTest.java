@@ -259,6 +259,18 @@ public class BackupJobPrimaryKeyTest {
             }
         };
 
+        new MockUp<BlobStorage>() {
+            @Mock
+            public Status list(String remotePath, List<RemoteFile> result) {
+                return Status.OK;
+            }
+
+            @Mock
+            public Status delete(String remotePath) {
+                return Status.OK;
+            }
+        };
+
         List<TableRefPersist> tableRefs = Lists.newArrayList();
         tableRefs.add(new TableRefPersist(new TableName(testDbName, testTableName), null));
         job = new BackupJob("label_pk", dbId, testDbName, tableRefs, 13600 * 1000, globalStateMgr, repo.getId());
@@ -386,13 +398,12 @@ public class BackupJobPrimaryKeyTest {
             Assertions.fail(e.getMessage());
         }
 
-        Assertions.assertNull(job.getBackupMeta());
-        Assertions.assertNull(job.getJobInfo());
-
         // 7. upload_info
         job.run();
         Assertions.assertEquals(Status.OK, job.getStatus());
         Assertions.assertEquals(BackupJobState.FINISHED, job.getState());
+        Assertions.assertNull(job.getBackupMeta());
+        Assertions.assertNull(job.getJobInfo());
 
         if (job.getLocalJobDirPath() != null) {
             pathsNeedToBeDeleted.add(job.getLocalJobDirPath());

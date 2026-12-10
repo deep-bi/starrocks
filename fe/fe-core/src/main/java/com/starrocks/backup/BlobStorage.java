@@ -93,7 +93,9 @@ import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 
@@ -766,6 +768,42 @@ public class BlobStorage implements Writable {
                     "failed to list remote path: " + remotePath + ". msg: " + e.getMessage());
         }
 
+        return Status.OK;
+    }
+
+    // Files at every level below remotePath, each named by its path relative to remotePath.
+    public Status listRecursive(String remotePath, List<RemoteFile> result) {
+        if (!hasBroker) {
+            try {
+                for (TBrokerFileStatus file : HdfsUtil.listFilesRecursive(remotePath, properties)) {
+                    result.add(new RemoteFile(file.path, true, file.size));
+                }
+            } catch (StarRocksException e) {
+                return new Status(ErrCode.COMMON_ERROR,
+                        "failed to list files of remote path: " + remotePath + ". msg: " + e.getMessage());
+            }
+            return Status.OK;
+        }
+
+        // A broker lists one level per call.
+        Deque<String> dirs = new ArrayDeque<>();
+        dirs.add("");
+        while (!dirs.isEmpty()) {
+            String dir = dirs.poll();
+            List<RemoteFile> children = Lists.newArrayList();
+            Status st = list(remotePath + (dir.isEmpty() ? "" : "/" + dir) + "/*", children);
+            if (!st.ok()) {
+                return st;
+            }
+            for (RemoteFile child : children) {
+                String childPath = dir.isEmpty() ? child.getName() : dir + "/" + child.getName();
+                if (child.isFile()) {
+                    result.add(new RemoteFile(childPath, true, child.getSize()));
+                } else {
+                    dirs.add(childPath);
+                }
+            }
+        }
         return Status.OK;
     }
 

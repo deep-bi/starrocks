@@ -69,7 +69,7 @@ TO <repository_name>
 | repository_name | Repository name. You can create a repository using [CREATE REPOSITORY](./CREATE_REPOSITORY.md). |
 | ON              | Name of the tables to be backed up. The whole database is backed up if this parameter is not specified. |
 | PARTITION       | Name of the partitions to be backed up. The whole table is backed up if this parameter is not specified. |
-| PROPERTIES      | Properties of the data snapshot. Valid keys:<ul><li>`type`: Backup type. Currently, only full backup `FULL` is supported. Default: `FULL`.</li><li>`timeout`: Task timeout. Unit: second. Default: `86400`.</li></ul> |
+| PROPERTIES      | Properties of the data snapshot. Valid keys:<ul><li>`type`: Backup type. Valid values: `FULL` and `INCREMENTAL` (not case-sensitive). Default: `FULL`. See [Incremental backup](#incremental-backup).</li><li>`base_snapshot`: Name of the snapshot that an incremental backup is compared against. Required when `type` is `INCREMENTAL`, and not allowed otherwise.</li><li>`timeout`: Task timeout. Unit: second. Default: `86400`.</li></ul> |
 
 ## Syntax supported from v3.4.0 onwards
 
@@ -111,7 +111,43 @@ backup_object ::= [
 | view_name       | Name of the logical view(s) to be backed up.                 |
 | udf_name        | Name of the UDF(s) to be backed up.                          |
 | PARTITION       | Name of the partitions to be backed up. The whole table is backed up if this parameter is not specified. |
-| PROPERTIES      | Properties of the data snapshot. Valid keys:<ul><li>`type`: Backup type. Currently, only full backup `FULL` is supported. Default: `FULL`.</li><li>`timeout`: Task timeout. Unit: second. Default: `86400`.</li></ul> |
+| PROPERTIES      | Properties of the data snapshot. Valid keys:<ul><li>`type`: Backup type. Valid values: `FULL` and `INCREMENTAL` (not case-sensitive). Default: `FULL`. See [Incremental backup](#incremental-backup).</li><li>`base_snapshot`: Name of the snapshot that an incremental backup is compared against. Required when `type` is `INCREMENTAL`, and not allowed otherwise.</li><li>`timeout`: Task timeout. Unit: second. Default: `86400`.</li></ul> |
+
+## Incremental backup
+
+An incremental backup uploads only the data files that its base snapshot does not already have, and records where the other files are. The resulting snapshot still describes the complete state of its tables, so you restore it with a plain RESTORE and there is no chain of snapshots to apply.
+
+The base snapshot is named in the `base_snapshot` property, and it can be a full or an incremental snapshot. The statement is rejected if the base snapshot:
+
+- does not exist in the repository that the backup is sent to.
+- is not complete, for example because its backup is still running or was interrupted.
+- was taken from a database with a different name.
+- has a snapshot format version that the FE does not support.
+
+External catalog backups hold only metadata and cannot be incremental.
+
+What is uploaded depends on how each physical partition compares with the base snapshot:
+
+- If the partition has the same ID, visible version, and visible version time, and the schema of its table has not changed, it is unchanged. Nothing is uploaded for it.
+- Otherwise, the partition is changed. Its tablets are snapshotted, and only the files that the base snapshot does not have for the same tablet are uploaded.
+- Operations that replace a partition, such as TRUNCATE and INSERT OVERWRITE, create new tablets, so all their files are uploaded. The same applies to a new partition, a new table, and a table that was dropped and created again.
+
+The backup is accepted but uploads every file if the base snapshot was taken from a database with a different ID, or by an FE that does not support incremental backup. In the second case, later incremental backups based on the new snapshot reuse files as usual.
+
+A file is reused only if the base snapshot has a file with the same name and content for the same tablet, so some changes upload more than the new data:
+
+- Compaction rewrites data files. After a compaction, in particular a base compaction, the files it wrote are uploaded again, even if the rows are the same.
+- Each replica of a tablet has its own files. If the backup snapshots a different replica of a tablet than the base snapshot did, for example because a BE was down or decommissioned, all files of that tablet are uploaded again.
+
+Before an incremental backup writes its snapshot information, it checks that every file it reuses is still in the repository, listing each snapshot that holds files once. If a file is missing, for example because it was deleted by hand or by a storage lifecycle rule, the job is cancelled with an error that names the file and the snapshot that should hold it. Take a full backup to start a new chain. If the repository cannot be reached during the check, the job retries it until the repository answers or the job times out. For a repository accessed through a broker, the check lists every directory of each snapshot separately, so it takes longer for snapshots with many tablets; the same applies to the check when a RESTORE statement is submitted.
+
+:::warning
+An incremental snapshot needs the snapshots that hold its files, which may be older than its base snapshot.
+
+- Do not delete a snapshot from the remote storage while other snapshots depend on it. The detailed output of [SHOW SNAPSHOT](./SHOW_SNAPSHOT.md) lists the dependent snapshots of a snapshot. If a snapshot that holds files disappears during an incremental backup, the job is cancelled.
+- Do not apply object expiration or other lifecycle rules of the object storage to the repository's path. They delete files that later incremental snapshots still use, and those snapshots can then no longer be restored.
+- Before you roll the FE back to a version without incremental backup, wait for running incremental backups to finish, or cancel them with [CANCEL BACKUP](./CANCEL_BACKUP.md). An earlier FE that takes over a running incremental backup finishes it as a full backup with only the changed partitions, and that snapshot cannot be restored.
+:::
 
 ## Examples
 
@@ -242,10 +278,19 @@ TO test_repo
 ON (ALL FUNCTIONS);
 ```
 
+Example 7: Backs up a database incrementally, based on the snapshot `sr_hub_backup`.
+
+```SQL
+BACKUP DATABASE sr_hub SNAPSHOT sr_hub_inc1
+TO test_repo
+PROPERTIES ("type" = "incremental", "base_snapshot" = "sr_hub_backup");
+```
+
 ## Usage notes
 
 - Performing backup and restore operations on global, database, table, and partition levels requires different privileges.
 - In each database, only one running BACKUP or RESTORE job is allowed each time. Otherwise, StarRocks returns an error.
+- Each tablet is snapshotted and uploaded by the BE of one of its replicas. If that BE goes down and does not come back, the job waits until its timeout (`timeout` property, default one day) and is then cancelled. Set a timeout that fits the size of the backup, or cancel the job with [CANCEL BACKUP](./CANCEL_BACKUP.md) and submit it again once the BE is back or has been dropped from the cluster.
 - Because BACKUP and RESTORE jobs occupy many resources of your StarRocks cluster, you can back up and restore your data while your StarRocks cluster is not heavily loaded.
 - StarRocks does not support specifying data compression algorithms for data backup.
 - Because data is backed up as snapshots, the data loaded upon snapshot generation is not included in the snapshot. Therefore, if you load data into the old cluster after the snapshot is generated and before the RESTORE job is completed, you also need to load the data into the cluster that data is restored into. It is recommended that you load data into both clusters in parallel for a period of time after the data migration is complete, and then migrate your application to the new cluster after verifying the correctness of the data and services.

@@ -94,6 +94,11 @@ public class HdfsUtil {
         hdfsService.listPath(request, fileStatuses, skipDir, fileNameOnly);
     }
 
+    public static List<TBrokerFileStatus> listFilesRecursive(String path, Map<String, String> properties)
+            throws StarRocksException {
+        return hdfsService.listFilesRecursive(path, properties);
+    }
+
     public static List<FileStatus> listFileMeta(String path, Map<String, String> properties, boolean skipDir) throws
             StarRocksException {
         if (path.startsWith(TableFunctionTable.FAKE_PATH)) {

@@ -59,6 +59,7 @@ import com.starrocks.catalog.Table;
 import com.starrocks.catalog.Tablet;
 import com.starrocks.catalog.View;
 import com.starrocks.common.Config;
+import com.starrocks.common.FeConstants;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.common.io.DeepCopy;
 import com.starrocks.common.util.TimeUtils;
@@ -98,6 +99,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -126,6 +129,12 @@ public class BackupJob extends AbstractJob {
     @SerializedName(value = "state")
     protected BackupJobState state;
 
+    private boolean localFileMissing = false;
+    private boolean repositoryCheckFailed = false;
+    // Not persisted, so every leader that takes the job deletes what earlier leaders uploaded: even one whose own
+    // local files survived may find copies that another leader regenerated with different bytes.
+    private boolean remoteCopiesToReplace = true;
+
     @SerializedName(value = "snapshotFinishedTime")
     private long snapshotFinishedTime = -1;
     @SerializedName(value = "snapshotUploadFinishedTime")
@@ -140,6 +149,7 @@ public class BackupJob extends AbstractJob {
     @SerializedName(value = "backupMeta")
     private BackupMeta backupMeta;
     // job info file content
+    @SerializedName(value = "jobInfo")
     private BackupJobInfo jobInfo;
 
     // save the local dir of this backup job
@@ -160,6 +170,11 @@ public class BackupJob extends AbstractJob {
     @SerializedName(value = "backupCatalogs")
     private List<Catalog> backupCatalogs = Lists.newArrayList();
 
+    @SerializedName(value = "incrementalBase")
+    private IncrementalBase incrementalBase;
+    @SerializedName(value = "tabletManifests")
+    private Map<Long, List<ManifestEntry>> tabletManifests = Maps.newConcurrentMap();
+
     public BackupJob() {
         super(JobType.BACKUP);
     }
@@ -173,6 +188,18 @@ public class BackupJob extends AbstractJob {
 
     public void setTestPrimaryKey() {
         testPrimaryKey = true;
+    }
+
+    public void setIncrementalBase(IncrementalBase incrementalBase) {
+        this.incrementalBase = incrementalBase;
+    }
+
+    public IncrementalBase getIncrementalBase() {
+        return incrementalBase;
+    }
+
+    public Map<Long, List<ManifestEntry>> getTabletManifests() {
+        return tabletManifests;
     }
 
     public Path getLocalJobDirPath() {
@@ -298,6 +325,7 @@ public class BackupJob extends AbstractJob {
 
             // reset files in snapshot info with checksum filename
             info.setFiles(tabletFileMap.get(tabletId));
+            tabletManifests.put(tabletId, buildManifest(tabletId, tabletFileMap.get(tabletId)));
         }
 
         taskProgress.remove(task.getSignature());
@@ -382,7 +410,13 @@ public class BackupJob extends AbstractJob {
         // we don't want to cancel the job if we already in state UPLOAD_INFO,
         // which is the final step of backup job. just retry it.
         // if it encounters some unrecoverable errors, just retry it until timeout.
-        if (!status.ok() && state != BackupJobState.UPLOAD_INFO) {
+        // The one exception is a local file that no longer exists: retrying cannot bring it back.
+        if (status.ok()) {
+            return;
+        }
+        boolean retrying = (state == BackupJobState.UPLOAD_INFO && !localFileMissing)
+                || (state == BackupJobState.SAVE_META && repositoryCheckFailed);
+        if (!retrying) {
             cancelInternal();
         }
     }
@@ -441,6 +475,57 @@ public class BackupJob extends AbstractJob {
         }
     }
 
+    private boolean isIncremental() {
+        return incrementalBase != null;
+    }
+
+    private boolean isReusingBase() {
+        return isIncremental() && incrementalBase.isReusableBy(dbId);
+    }
+
+    // Partition level of change detection: an unchanged partition is not snapshotted, and its tablets keep the
+    // base's manifests.
+    private boolean keepBaseManifestsIfUnchanged(OlapTable table, PhysicalPartition partition,
+                                                 List<MaterializedIndex> indexes) {
+        if (!isReusingBase() || !incrementalBase.isUnchanged(table, partition)) {
+            return false;
+        }
+        Map<Long, List<ManifestEntry>> kept = Maps.newHashMap();
+        for (MaterializedIndex index : indexes) {
+            for (Tablet tablet : index.getTablets()) {
+                List<ManifestEntry> manifest = incrementalBase.getManifest(tablet.getId());
+                if (manifest == null) {
+                    return false;
+                }
+                kept.put(tablet.getId(), Lists.newArrayList(manifest));
+            }
+        }
+        tabletManifests.putAll(kept);
+        return true;
+    }
+
+    // File level of change detection: a file is reused when the base's manifest for the same tablet has the
+    // same name and md5. The BE skips the same files, from the reusable files sent with the upload task.
+    private List<ManifestEntry> buildManifest(long tabletId, List<String> filesWithChecksum) {
+        Map<String, ManifestEntry> baseEntries = baseManifest(tabletId).stream()
+                .collect(Collectors.toMap(ManifestEntry::getFile, entry -> entry));
+        List<ManifestEntry> manifest = Lists.newArrayList();
+        for (String file : filesWithChecksum) {
+            ManifestEntry baseEntry = baseEntries.get(file);
+            manifest.add(baseEntry != null ? baseEntry : new ManifestEntry(file, label, isIncremental()));
+        }
+        return manifest;
+    }
+
+    private List<String> reusableFiles(long tabletId) {
+        return baseManifest(tabletId).stream().map(ManifestEntry::getFile).collect(Collectors.toList());
+    }
+
+    private List<ManifestEntry> baseManifest(long tabletId) {
+        List<ManifestEntry> manifest = isReusingBase() ? incrementalBase.getManifest(tabletId) : null;
+        return manifest == null ? List.of() : manifest;
+    }
+
     protected void prepareSnapshotTask(PhysicalPartition partition, Table tbl, Tablet tablet, MaterializedIndex index,
                                        long visibleVersion, int schemaHash) {
         Replica replica = chooseReplica((LocalTablet) tablet, visibleVersion, schemaHash);
@@ -494,13 +579,14 @@ public class BackupJob extends AbstractJob {
         try {
             // check all backup tables again
             checkBackupTables(db);
-            if (status != Status.OK) {
+            if (!status.ok()) {
                 return;
             }
 
             unfinishedTaskIds.clear();
             taskProgress.clear();
             taskErrMsg.clear();
+            tabletManifests.clear();
             // create snapshot tasks
             for (TableRefPersist tblRef : tableRefs) {
                 String tblName = tblRef.getName().getTbl();
@@ -524,11 +610,16 @@ public class BackupJob extends AbstractJob {
                     for (PhysicalPartition physicalPartition : partition.getSubPartitions()) {
                         long visibleVersion = physicalPartition.getVisibleVersion();
                         List<MaterializedIndex> indexes = physicalPartition.getLatestMaterializedIndices(IndexExtState.VISIBLE);
+                        if (keepBaseManifestsIfUnchanged(olapTbl, physicalPartition, indexes)) {
+                            LOG.debug("partition {} is unchanged since base snapshot {}, version: {}",
+                                    physicalPartition.getId(), incrementalBase.getLabel(), visibleVersion);
+                            continue;
+                        }
                         for (MaterializedIndex index : indexes) {
                             int schemaHash = olapTbl.getSchemaHashByIndexMetaId(index.getMetaId());
                             for (Tablet tablet : index.getTablets()) {
                                 prepareSnapshotTask(physicalPartition, olapTbl, tablet, index, visibleVersion, schemaHash);
-                                if (status != Status.OK) {
+                                if (!status.ok()) {
                                     return;
                                 }
                             }
@@ -612,12 +703,17 @@ public class BackupJob extends AbstractJob {
         LOG.info("backend {} has {} batch, total {} tasks, {}", beId, batchNum, totalNum, this);
         for (int batch = 0; batch < batchNum; batch++) {
             Map<String, String> srcToDest = Maps.newHashMap();
+            Map<String, List<String>> reusableFiles = Maps.newHashMap();
             int currentBatchTaskNum = (batch == batchNum - 1) ? totalNum - index : taskNumPerBatch;
             for (int j = 0; j < currentBatchTaskNum; j++) {
                 SnapshotInfo info = infos.get(index++);
                 String src = info.getTabletPath();
-                String dest = repo.getRepoTabletPathBySnapshotInfo(label, info);
+                String dest = repo.getRepoTabletPathBySnapshotInfo(label, info, isIncremental());
                 srcToDest.put(src, dest);
+                List<String> reusable = reusableFiles(info.getTabletId());
+                if (!reusable.isEmpty()) {
+                    reusableFiles.put(dest, reusable);
+                }
             }
             long signature = globalStateMgr.getNextId();
             UploadTask task;
@@ -628,6 +724,7 @@ public class BackupJob extends AbstractJob {
                 task = new UploadTask(null, beId, signature, jobId, dbId, srcToDest,
                         null, repo.getStorage().getProperties(), hdfsProperties);
             }
+            task.setReusableFiles(reusableFiles);
             batchTask.addTask(task);
             unfinishedTaskIds.put(signature, beId);
         }
@@ -683,6 +780,9 @@ public class BackupJob extends AbstractJob {
         if (unfinishedTaskIds.isEmpty()) {
             snapshotUploadFinishedTime = System.currentTimeMillis();
             state = BackupJobState.SAVE_META;
+            if (isIncremental()) {
+                incrementalBase.forgetManifests();
+            }
 
             // log
             globalStateMgr.getEditLog().logBackupJob(this);
@@ -693,7 +793,100 @@ public class BackupJob extends AbstractJob {
         LOG.debug("waiting {} tablets to upload snapshot. {}", unfinishedTaskIds.size(), this);
     }
 
+    // A holder deleted while this backup ran would leave its manifests pointing at files that are gone. Checked
+    // here and not in UPLOAD_INFO, whose errors are retried until the job times out instead of cancelling it.
+    private void checkHoldersExist() {
+        Set<String> holders = tabletManifests.values().stream()
+                .flatMap(List::stream)
+                .map(ManifestEntry::getHolder)
+                .filter(holder -> !holder.equals(label))
+                .collect(Collectors.toCollection(TreeSet::new));
+        for (String holder : holders) {
+            Status st = repo.checkSnapshotInfoExists(holder);
+            if (st.ok()) {
+                continue;
+            }
+            if (st.getErrCode() != ErrCode.NOT_FOUND) {
+                repositoryUnreachable(st, "the holder snapshot " + holder);
+                return;
+            }
+            status = new Status(ErrCode.NOT_FOUND, "holder snapshot " + holder + " of incremental backup "
+                    + label + " is missing from repository " + repo.getName() + ": " + st.getErrMsg());
+            return;
+        }
+    }
+
+    private void checkReusedFilesExist(BackupJobInfo newJobInfo) {
+        Status st = repo.checkManifestFilesExist(newJobInfo, entry -> !entry.getHolder().equals(label));
+        if (st.ok()) {
+            return;
+        }
+        if (st.getErrCode() != ErrCode.NOT_FOUND) {
+            repositoryUnreachable(st, "the reused files");
+            return;
+        }
+        status = new Status(st.getErrCode(), "incremental backup " + label + " would reuse files that are gone: "
+                + st.getErrMsg());
+    }
+
+    // Every file is uploaded by now, so a repository that doesn't answer is retried, as in UPLOAD_INFO, rather than
+    // throwing the work away. Only a file that is really gone cancels.
+    private void repositoryUnreachable(Status st, String what) {
+        repositoryCheckFailed = true;
+        status = new Status(st.getErrCode(), "could not check " + what + " of incremental backup " + label
+                + " in repository " + repo.getName() + ", will retry: " + st.getErrMsg());
+    }
+
     private void saveMetaInfo() {
+        status = Status.OK;
+        repositoryCheckFailed = false;
+        BackupJobInfo newJobInfo;
+        try {
+            newJobInfo = BackupJobInfo.fromCatalog(createTime, label, dbName, dbId, backupMeta.getTables().values(),
+                    snapshotInfos);
+            newJobInfo.baseSnapshot = isIncremental() ? incrementalBase.getLabel() : null;
+            newJobInfo.setManifests(tabletManifests);
+        } catch (Exception e) {
+            status = new Status(ErrCode.COMMON_ERROR, "failed to save meta info and job info file: " + e.getMessage());
+            return;
+        }
+        LOG.debug("job info: {}. {}", newJobInfo, this);
+
+        if (isIncremental()) {
+            checkHoldersExist();
+            if (!status.ok()) {
+                return;
+            }
+            checkReusedFilesExist(newJobInfo);
+            if (!status.ok()) {
+                return;
+            }
+        }
+
+        if (!writeLocalFiles(newJobInfo)) {
+            return;
+        }
+
+        state = BackupJobState.UPLOAD_INFO;
+
+        // backupMeta and jobInfo stay in the UPLOAD_INFO log entry: the local files exist only on this node, and a
+        // new leader regenerates them from the entry. jobInfo is frozen here because it holds the auto-increment id,
+        // the one value read from the live catalog.
+        jobInfo = newJobInfo;
+
+        // release all snapshots before clearing the snapshotInfos.
+        releaseSnapshots();
+
+        snapshotInfos.clear();
+        tabletManifests.clear();
+
+        // log
+        globalStateMgr.getEditLog().logBackupJob(this);
+        LOG.info("finished to save meta the backup job info file to local.[{}], [{}] {}",
+                localMetaInfoFilePath, localJobInfoFilePath, this);
+    }
+
+    private boolean writeLocalFiles(BackupJobInfo jobInfoToWrite) {
         String createTimeStr = TimeUtils.longToTimeString(createTime,
                 DateTimeFormatter.ofPattern(TIMESTAMP_FORMAT).withZone(TimeUtils.getSystemTimeZone().toZoneId()));
         if (testPrimaryKey) {
@@ -718,7 +911,7 @@ public class BackupJob extends AbstractJob {
             }
             if (!jobDir.mkdirs()) {
                 status = new Status(ErrCode.COMMON_ERROR, "Failed to create tmp dir: " + localJobDirPath);
-                return;
+                return false;
             }
 
             // 2. save meta info file
@@ -726,42 +919,29 @@ public class BackupJob extends AbstractJob {
             if (!metaInfoFile.createNewFile()) {
                 status = new Status(ErrCode.COMMON_ERROR,
                         "Failed to create meta info file: " + metaInfoFile.toString());
-                return;
+                return false;
             }
             backupMeta.writeToFile(metaInfoFile);
             localMetaInfoFilePath = metaInfoFile.getAbsolutePath();
 
             // 3. save job info file
-            jobInfo = BackupJobInfo.fromCatalog(createTime, label, dbName, dbId, backupMeta.getTables().values(),
-                    snapshotInfos);
-            LOG.debug("job info: {}. {}", jobInfo, this);
             File jobInfoFile = new File(jobDir, Repository.PREFIX_JOB_INFO + createTimeStr);
             if (!jobInfoFile.createNewFile()) {
                 status = new Status(ErrCode.COMMON_ERROR, "Failed to create job info file: " + jobInfoFile.toString());
-                return;
+                return false;
             }
-            jobInfo.writeToFile(jobInfoFile);
+            jobInfoToWrite.writeToFile(jobInfoFile);
             localJobInfoFilePath = jobInfoFile.getAbsolutePath();
         } catch (Exception e) {
             status = new Status(ErrCode.COMMON_ERROR, "failed to save meta info and job info file: " + e.getMessage());
-            return;
+            return false;
         }
+        return true;
+    }
 
-        state = BackupJobState.UPLOAD_INFO;
-
-        // meta info and job info has been saved to local file, this can be cleaned to reduce log size
+    private void clearRegenerationContent() {
         backupMeta = null;
         jobInfo = null;
-
-        // release all snapshots before clearing the snapshotInfos.
-        releaseSnapshots();
-
-        snapshotInfos.clear();
-
-        // log
-        globalStateMgr.getEditLog().logBackupJob(this);
-        LOG.info("finished to save meta the backup job info file to local.[{}], [{}] {}",
-                localMetaInfoFilePath, localJobInfoFilePath, this);
     }
 
     protected void releaseSnapshots() {
@@ -781,27 +961,78 @@ public class BackupJob extends AbstractJob {
         LOG.info("send {} release snapshot tasks, job: {}", snapshotInfos.size(), this);
     }
 
+    private String findMissingLocalFile() {
+        if (!new File(localMetaInfoFilePath).exists()) {
+            return localMetaInfoFilePath;
+        }
+        return new File(localJobInfoFilePath).exists() ? null : localJobInfoFilePath;
+    }
+
+    // The new paths are not logged: a later leader finds them missing too, and regenerates again.
+    private boolean regenerateLocalFiles(String missingFilePath) {
+        if (backupMeta == null || jobInfo == null) {
+            localFileMissing = true;
+            status = new Status(ErrCode.COMMON_ERROR, "local files of backup '" + label + "' are gone ("
+                    + missingFilePath + "), probably after a leader change. Rerun the backup with a new label, "
+                    + "or remove __ss_" + label + "/ from the repository to reuse this label");
+            return false;
+        }
+
+        LOG.info("local file {} is missing, regenerating the local files. {}", missingFilePath, this);
+        if (!writeLocalFiles(jobInfo)) {
+            // This runs on every retry until the timeout, each time with a new directory.
+            cleanLocalJobDir();
+            return false;
+        }
+        return true;
+    }
+
     private void uploadMetaAndJobInfoFile() {
+        String missingFilePath = findMissingLocalFile();
+        if (missingFilePath != null && !regenerateLocalFiles(missingFilePath)) {
+            return;
+        }
+
         String remoteMetaInfoFile = repo.assembleMetaInfoFilePath(label);
+        String remoteJobInfoFile = repo.assembleJobInfoFilePath(label, createTime);
+        if (remoteCopiesToReplace && !deleteUploadedCopies(remoteMetaInfoFile, remoteJobInfoFile)) {
+            return;
+        }
+
         if (!uploadFile(localMetaInfoFilePath, remoteMetaInfoFile)) {
             return;
         }
 
-        String remoteJobInfoFile = repo.assembleJobInfoFilePath(label, createTime);
         if (!uploadFile(localJobInfoFilePath, remoteJobInfoFile)) {
             return;
         }
 
         finishedTime = System.currentTimeMillis();
         state = BackupJobState.FINISHED;
+        clearRegenerationContent();
 
         // log
         globalStateMgr.getEditLog().logBackupJob(this);
         LOG.info("job is finished. {}", this);
 
+        cleanLocalJobDir();
+
         MetricRepo.COUNTER_UNFINISHED_BACKUP_JOB.increase(-1L);
         WarehouseIdleChecker.updateJobLastFinishTime(WarehouseManager.DEFAULT_WAREHOUSE_ID,
                 "BackupJob: jobId[" + jobId + "]" + " label[" + label + "]");
+    }
+
+    // An earlier leader may have uploaded these files before it lost the job. Regenerated bytes can differ, and a
+    // reader refuses a file with two checksummed copies.
+    private boolean deleteUploadedCopies(String... remoteFilePaths) {
+        for (String remoteFilePath : remoteFilePaths) {
+            status = repo.deleteUploadedCopies(remoteFilePath);
+            if (!status.ok()) {
+                return false;
+            }
+        }
+        remoteCopiesToReplace = false;
+        return true;
     }
 
     private boolean uploadFile(String localFilePath, String remoteFilePath) {
@@ -846,6 +1077,42 @@ public class BackupJob extends AbstractJob {
         return null;
     }
 
+    private void cleanLocalJobDir() {
+        // localJobDirPath is not persisted, so after an FE restart the dir is found through the persisted file path
+        Path jobDir = localJobDirPath;
+        if (jobDir == null && localMetaInfoFilePath != null) {
+            jobDir = Paths.get(localMetaInfoFilePath).getParent();
+        }
+        if (jobDir == null) {
+            return;
+        }
+
+        // The path comes from a persisted job; never recursively delete anything outside the backup root.
+        Path absoluteJobDir = jobDir.toAbsolutePath().normalize();
+        boolean insideBackupRoot = isStrictlyInside(absoluteJobDir, BackupHandler.BACKUP_ROOT_DIR)
+                || isStrictlyInside(absoluteJobDir, BackupHandler.TEST_BACKUP_ROOT_DIR);
+        if (!insideBackupRoot) {
+            LOG.warn("skip cleaning the backup job dir outside the backup root: {}", jobDir);
+            return;
+        }
+
+        try {
+            if (!Files.exists(absoluteJobDir)) {
+                return;
+            }
+            try (Stream<Path> path = Files.walk(absoluteJobDir, FileVisitOption.FOLLOW_LINKS)) {
+                path.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
+            }
+        } catch (Exception e) {
+            LOG.warn("failed to clean the backup job dir: {}", jobDir, e);
+        }
+    }
+
+    private static boolean isStrictlyInside(Path dir, Path root) {
+        Path absoluteRoot = root.toAbsolutePath().normalize();
+        return dir.startsWith(absoluteRoot) && !dir.equals(absoluteRoot);
+    }
+
     private void cancelInternal() {
         // We need to clean the residual due to current state
         switch (state) {
@@ -865,23 +1132,18 @@ public class BackupJob extends AbstractJob {
                 break;
         }
 
-        // clean the backup job dir
-        if (localJobDirPath != null) {
-            try {
-                File jobDir = new File(localJobDirPath.toString());
-                if (jobDir.exists()) {
-                    try (Stream<Path> path = Files.walk(localJobDirPath,
-                            FileVisitOption.FOLLOW_LINKS)) {
-                        path.sorted(Comparator.reverseOrder()).map(Path::toFile)
-                                .forEach(File::delete);
-                    }
-                }
-            } catch (Exception e) {
-                LOG.warn("failed to clean the backup job dir: " + localJobDirPath.toString());
-            }
-        }
+        cleanLocalJobDir();
 
         releaseSnapshots();
+
+        if (state == BackupJobState.UPLOAD_INFO) {
+            clearRegenerationContent();
+        }
+        // The cancelled job stays in memory and in the image until it expires.
+        if (incrementalBase != null) {
+            incrementalBase.forgetManifests();
+        }
+        tabletManifests.clear();
 
         BackupJobState curState = state;
         finishedTime = System.currentTimeMillis();
@@ -917,6 +1179,8 @@ public class BackupJob extends AbstractJob {
         }
         info.add(status.toString());
         info.add(String.valueOf(timeoutMs / 1000));
+        info.add(isIncremental() ? "incremental" : "full");
+        info.add(isIncremental() ? incrementalBase.getLabel() : FeConstants.NULL_STRING);
         return info;
     }
 

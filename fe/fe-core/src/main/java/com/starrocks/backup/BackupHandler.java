@@ -296,6 +296,11 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             }
             Preconditions.checkState(infos.size() == 1);
             jobInfo = infos.get(0);
+            if (jobInfo.snapshotFormatVersion > BackupJobInfo.SNAPSHOT_FORMAT_VERSION) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + stmt.getLabel()
+                        + "' has snapshot format version " + jobInfo.snapshotFormatVersion
+                        + ", which this FE does not support");
+            }
 
             if (jobInfo.dbName == null || jobInfo.dbName.isEmpty()) {
                 // if jobInfo.dbName == null, means that this snapshot only contains external catalog info
@@ -465,31 +470,13 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, st.getErrMsg());
         }
         if (existSnapshotNames.contains(stmt.getLabel())) {
-            if (stmt.getType() == BackupType.FULL) {
-                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot with name '"
-                        + stmt.getLabel() + "' already exist in repository");
-            } else {
-                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Currently does not support "
-                        + "incremental backup");
-
-                // TODO:
-                // This is a incremental backup, the existing snapshot in repository will be treated
-                // as base snapshot.
-                // But first we need to check if the existing snapshot has same meta.
-                List<BackupMeta> backupMetas = Lists.newArrayList();
-                st = repository.getSnapshotMetaFile(stmt.getLabel(), backupMetas, -1, -1);
-                if (!st.ok()) {
-                    ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                            "Failed to get existing meta info for repository: "
-                                    + st.getErrMsg());
-                }
-                Preconditions.checkState(backupMetas.size() == 1);
-
-                if (!curBackupMeta.compatibleWith(backupMetas.get(0))) {
-                    ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                            "Can not make incremental backup. Meta does not compatible");
-                }
-            }
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot with name '"
+                    + stmt.getLabel() + "' already exist in repository");
+        }
+        IncrementalBase incrementalBase = null;
+        if (stmt.getType() == BackupType.INCREMENTAL) {
+            incrementalBase = readBaseSnapshot(repository, existSnapshotNames, stmt.getBaseSnapshot(),
+                    db.getOriginName());
         }
 
         // Create a backup job
@@ -515,6 +502,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
         BackupJob backupJob = new BackupJob(stmt.getLabel(), dbId, dbName, tableRefPersists,
                 stmt.getTimeoutMs(), globalStateMgr, repository.getId());
+        backupJob.setIncrementalBase(incrementalBase);
         List<Function> allFunctions = Lists.newArrayList();
 
         if (!stmt.containsExternalCatalog() && (!stmt.withOnClause() || stmt.allFunction())) {
@@ -551,6 +539,41 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
         LOG.info("finished to submit backup job: {}", backupJob);
     }
 
+    // Reads the base once, at submit, so a bad base is rejected before a job exists.
+    private IncrementalBase readBaseSnapshot(Repository repository, List<String> existSnapshotNames,
+                                             String baseSnapshot, String dbName) throws DdlException {
+        if (!existSnapshotNames.contains(baseSnapshot)) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Base snapshot '" + baseSnapshot
+                    + "' does not exist in repository '" + repository.getName() + "'");
+        }
+
+        List<BackupJobInfo> infos = Lists.newArrayList();
+        Status st = repository.getSnapshotInfoFile(baseSnapshot, infos);
+        if (!st.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Base snapshot '" + baseSnapshot
+                    + "' in repository '" + repository.getName() + "' is not complete: " + st.getErrMsg());
+        }
+
+        BackupJobInfo baseInfo = infos.get(0);
+        if (!baseInfo.dbName.equalsIgnoreCase(dbName)) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Base snapshot '" + baseSnapshot
+                    + "' was taken from database '" + baseInfo.dbName + "', not '" + dbName + "'");
+        }
+        if (baseInfo.snapshotFormatVersion > BackupJobInfo.SNAPSHOT_FORMAT_VERSION) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Base snapshot '" + baseSnapshot
+                    + "' has snapshot format version " + baseInfo.snapshotFormatVersion
+                    + ", which this FE does not support");
+        }
+
+        List<BackupMeta> metas = Lists.newArrayList();
+        st = repository.getSnapshotMetaFile(baseSnapshot, metas, baseInfo.metaVersion, baseInfo.starrocksMetaVersion);
+        if (!st.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Base snapshot '" + baseSnapshot
+                    + "' in repository '" + repository.getName() + "' is not complete: " + st.getErrMsg());
+        }
+        return IncrementalBase.of(baseInfo, metas.get(0));
+    }
+
     private Catalog getCatalog(String catalogName) throws DdlException {
         Preconditions.checkNotNull(globalStateMgr, "globalStateMgr is null");
         Catalog catalog = globalStateMgr.getCatalogMgr().getCatalogByName(catalogName);
@@ -584,6 +607,17 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
         if (stmt.containsExternalCatalog()) {
             checkAndFilterRestoreCatalogsInBackupMeta(stmt, backupMeta);
+        }
+
+        // After the filters above, so only the files of what is restored are checked.
+        Status filesStatus = repository.checkManifestFilesExist(jobInfo, entry -> true);
+        if (!filesStatus.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + stmt.getLabel()
+                    + "' can not be restored: " + filesStatus.getErrMsg());
+        }
+        // Only an incremental's download tasks read the manifests; a full's would ride in every log entry of the job.
+        if (!jobInfo.isIncremental()) {
+            jobInfo.clearManifests();
         }
 
         // Create a restore job
