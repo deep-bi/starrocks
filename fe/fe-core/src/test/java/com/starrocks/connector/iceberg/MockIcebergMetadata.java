@@ -86,10 +86,12 @@ public class MockIcebergMetadata implements ConnectorMetadata {
     public static final String MOCKED_PARTITIONED_TRANSFORMS_DB_NAME = "partitioned_transforms_db";
 
     public static final String MOCKED_UNPARTITIONED_TABLE_NAME0 = "t0";
+    public static final String MOCKED_UNPARTITIONED_V2_TABLE_NAME = "t0_v2";
     public static final String MOCKED_UNPARTITIONED_TABLE_NUMERIC = "t_numeric";
     public static final String MOCKED_UNPARTITIONED_COMPLEX_TABLE_NAME = "t_complex";
     public static final String MOCKED_UNKNOWN_TYPE_TABLE_NAME = "t_unknown_types";
     public static final String MOCKED_PARTITIONED_TABLE_NAME1 = "t1";
+    public static final String MOCKED_PARTITIONED_V2_TABLE_NAME = "t1_v2";
     // date partition table
     public static final String MOCKED_PARTITIONED_TABLE_NAME2 = "t2";
 
@@ -115,6 +117,7 @@ public class MockIcebergMetadata implements ConnectorMetadata {
     public static final String MOCKED_PARTITIONED_EVOLUTION_DATE_MONTH_IDENTITY_TABLE_NAME = "t0_date_month_identity_evolution";
 
     private static final List<String> PARTITION_TABLE_NAMES = ImmutableList.of(MOCKED_PARTITIONED_TABLE_NAME1,
+            MOCKED_PARTITIONED_V2_TABLE_NAME,
             MOCKED_PARTITIONED_TABLE_NAME2,
             MOCKED_STRING_PARTITIONED_TABLE_NAME1,
             MOCKED_STRING_PARTITIONED_TABLE_NAME2,
@@ -204,6 +207,17 @@ public class MockIcebergMetadata implements ConnectorMetadata {
 
         icebergTableInfoMap.put(MOCKED_UNPARTITIONED_TABLE_NAME0,
                 new IcebergTableInfo(mockIcebergTable, Lists.newArrayList(), 100, columnStatisticMap));
+
+        // V2 unpartitioned table: DELETE is rejected for V3 tables (no deletion vector writer), so DELETE tests use it.
+        TestTables.TestTable v2BaseTable = TestTables.create(
+                new File(getStarRocksHome() + "/" + MOCKED_UNPARTITIONED_DB_NAME + "/" +
+                        MOCKED_UNPARTITIONED_V2_TABLE_NAME), MOCKED_UNPARTITIONED_V2_TABLE_NAME,
+                schema, spec, 2);
+        MockIcebergTable mockIcebergV2Table = new MockIcebergTable(MOCKED_UNPARTITIONED_V2_TABLE_NAME.hashCode(),
+                MOCKED_UNPARTITIONED_V2_TABLE_NAME, MOCKED_ICEBERG_CATALOG_NAME, null,
+                MOCKED_UNPARTITIONED_DB_NAME, MOCKED_UNPARTITIONED_V2_TABLE_NAME, schemas, v2BaseTable, null, "");
+        icebergTableInfoMap.put(MOCKED_UNPARTITIONED_V2_TABLE_NAME,
+                new IcebergTableInfo(mockIcebergV2Table, Lists.newArrayList(), 100, columnStatisticMap));
 
         schemas = ImmutableList.of(new Column("id", IntegerType.INT, true),
                 new Column("c1", IntegerType.INT, true),
@@ -321,7 +335,8 @@ public class MockIcebergMetadata implements ConnectorMetadata {
             List<String> colNames = columns.stream().map(Column::getName).collect(Collectors.toList());
             columnStatisticMap = colNames.stream().collect(Collectors.toMap(Function.identity(),
                     col -> ColumnStatistic.unknown()));
-            if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME1)) {
+            if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME1) ||
+                    tblName.equals(MOCKED_PARTITIONED_V2_TABLE_NAME)) {
                 icebergTableInfoMap.put(tblName, new IcebergTableInfo(icebergTable, PARTITION_NAMES_0,
                         100, columnStatisticMap));
             } else if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME2)) {
@@ -354,7 +369,8 @@ public class MockIcebergMetadata implements ConnectorMetadata {
     }
 
     private static List<Column> getPartitionedTableSchema(String tblName) {
-        if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME1)) {
+        if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME1) ||
+                tblName.equals(MOCKED_PARTITIONED_V2_TABLE_NAME)) {
             return ImmutableList.of(new Column("id", IntegerType.INT, true),
                     new Column("data", StringType.STRING, true),
                     new Column("date", StringType.STRING, true));
@@ -375,7 +391,8 @@ public class MockIcebergMetadata implements ConnectorMetadata {
     }
 
     private static Schema getIcebergPartitionSchema(String tblName) {
-        if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME1)) {
+        if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME1) ||
+                tblName.equals(MOCKED_PARTITIONED_V2_TABLE_NAME)) {
             return new Schema(required(3, "id", Types.IntegerType.get()),
                     required(4, "data", Types.StringType.get()),
                     required(5, "date", Types.StringType.get()));
@@ -411,6 +428,13 @@ public class MockIcebergMetadata implements ConnectorMetadata {
                     new File(getStarRocksHome() + "/" + MOCKED_PARTITIONED_DB_NAME + "/"
                             + MOCKED_PARTITIONED_TABLE_NAME1), MOCKED_PARTITIONED_TABLE_NAME1,
                     schema, spec, 3);
+        } else if (tblName.equals(MOCKED_PARTITIONED_V2_TABLE_NAME)) {
+            PartitionSpec spec =
+                    PartitionSpec.builderFor(schema).identity("date").build();
+            return TestTables.create(
+                    new File(getStarRocksHome() + "/" + MOCKED_PARTITIONED_DB_NAME + "/"
+                            + MOCKED_PARTITIONED_V2_TABLE_NAME), MOCKED_PARTITIONED_V2_TABLE_NAME,
+                    schema, spec, 2);
         } else if (tblName.equals(MOCKED_PARTITIONED_TABLE_NAME2)) {
             PartitionSpec spec =
                     PartitionSpec.builderFor(schema).identity("date").build();
