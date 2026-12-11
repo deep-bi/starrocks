@@ -79,6 +79,8 @@ Status BuiltinInvertedWriterImpl<field_type>::init() {
         auto chinese_analyzer = _CLNEW lucene::analysis::LanguageBasedAnalyzer();
         chinese_analyzer->setLanguage(L"cjk");
         _analyzer.reset(chinese_analyzer);
+    } else if (_parser_type == InvertedIndexParserType::PARSER_WHITESPACE) {
+        _analyzer = std::make_unique<lucene::analysis::WhitespaceAnalyzer>();
     }
     return Status::OK();
 }

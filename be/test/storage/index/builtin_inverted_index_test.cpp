@@ -354,6 +354,124 @@ TEST_F(BuiltinInvertedIndexTest, test_english_parser_match_any_all_queries) {
     delete iter;
 }
 
+// Test the whitespace parser: text splits at whitespace only, punctuation stays inside a token and case is
+// kept, both when the writer builds the index and when MATCH_ANY/MATCH_ALL tokenize the query.
+TEST_F(BuiltinInvertedIndexTest, test_whitespace_parser_queries) {
+    // Values:
+    //  row0: "user-john@email.com hello world"
+    //  row1: "john smith 12345"
+    //  row2: "Hello World"
+    //  row3: "hello-world test"
+    std::vector<std::string> values = {"user-john@email.com hello world", "john smith 12345", "Hello World",
+                                       "hello-world test"};
+    std::vector<Slice> slices;
+    slices.reserve(values.size());
+    for (auto& v : values) {
+        slices.emplace_back(v.data(), v.size());
+    }
+
+    TabletIndex tablet_index;
+    tablet_index.add_index_properties(INVERTED_INDEX_PARSER_KEY, INVERTED_INDEX_PARSER_WHITESPACE);
+
+    TypeInfoPtr type_info = get_type_info(TYPE_VARCHAR);
+
+    std::string file_name = kTestDir + "/whitespace";
+    ColumnMetaPB meta;
+    {
+        ASSIGN_OR_ABORT(auto wfile, _fs->new_writable_file(file_name));
+
+        std::unique_ptr<InvertedWriter> writer;
+        ASSERT_OK(BuiltinInvertedWriter::create(type_info, &tablet_index, &writer));
+        ASSERT_OK(writer->init());
+
+        writer->add_values(slices.data(), slices.size());
+        writer->add_nulls(0);
+        ASSERT_OK(writer->finish(wfile.get(), &meta));
+        ASSERT_TRUE(wfile->close().ok());
+    }
+
+    ASSERT_EQ(1, meta.indexes_size());
+    const auto& index_meta = meta.indexes(0);
+    ASSERT_EQ(BUILTIN_INVERTED_INDEX, index_meta.type());
+    const auto& builtin_meta = index_meta.builtin_inverted_index();
+
+    ASSIGN_OR_ABORT(auto rfile, _fs->new_random_access_file(file_name));
+    _opts.read_file = rfile.get();
+    _opts.segment_rows = slices.size();
+
+    auto tablet_index_sp = std::make_shared<TabletIndex>(tablet_index);
+    std::unique_ptr<InvertedReader> reader;
+    ASSERT_OK(BuiltinInvertedReader::create(tablet_index_sp, TYPE_VARCHAR, &reader));
+
+    BuiltinInvertedIndexPB builtin_meta_copy = builtin_meta;
+    ASSERT_OK(reader->load(_opts, &builtin_meta_copy));
+
+    InvertedIndexIterator* iter = nullptr;
+    ASSERT_OK(reader->new_iterator(tablet_index_sp, &iter, _opts));
+
+    // Punctuation does not split: "john" is only a token of row1, the e-mail address is one token of row0.
+    {
+        roaring::Roaring bitmap;
+        Slice query("john");
+        ASSERT_OK(iter->read_from_inverted_index("c0", &query, InvertedIndexQueryType::EQUAL_QUERY, &bitmap));
+        ASSERT_EQ(1, bitmap.cardinality());
+        ASSERT_TRUE(bitmap.contains(1));
+    }
+    {
+        roaring::Roaring bitmap;
+        Slice query("user-john@email.com");
+        ASSERT_OK(iter->read_from_inverted_index("c0", &query, InvertedIndexQueryType::EQUAL_QUERY, &bitmap));
+        ASSERT_EQ(1, bitmap.cardinality());
+        ASSERT_TRUE(bitmap.contains(0));
+    }
+
+    // No lowercasing: "hello" and "Hello" are different tokens.
+    {
+        roaring::Roaring bitmap;
+        Slice query("hello");
+        ASSERT_OK(iter->read_from_inverted_index("c0", &query, InvertedIndexQueryType::EQUAL_QUERY, &bitmap));
+        ASSERT_EQ(1, bitmap.cardinality());
+        ASSERT_TRUE(bitmap.contains(0));
+    }
+    {
+        roaring::Roaring bitmap;
+        Slice query("Hello");
+        ASSERT_OK(iter->read_from_inverted_index("c0", &query, InvertedIndexQueryType::EQUAL_QUERY, &bitmap));
+        ASSERT_EQ(1, bitmap.cardinality());
+        ASSERT_TRUE(bitmap.contains(2));
+    }
+
+    // MATCH_ANY splits the query at whitespace only: "hello-world" hits row3, "World" hits row2.
+    {
+        roaring::Roaring bitmap;
+        Slice query("hello-world World");
+        ASSERT_OK(iter->read_from_inverted_index("c0", &query, InvertedIndexQueryType::MATCH_ANY_QUERY, &bitmap));
+        ASSERT_EQ(2, bitmap.cardinality());
+        ASSERT_TRUE(bitmap.contains(2));
+        ASSERT_TRUE(bitmap.contains(3));
+    }
+
+    // MATCH_ALL keeps the case of the query: "Hello World" hits row2, not the lower-case words of row0.
+    {
+        roaring::Roaring bitmap;
+        Slice query("Hello World");
+        ASSERT_OK(iter->read_from_inverted_index("c0", &query, InvertedIndexQueryType::MATCH_ALL_QUERY, &bitmap));
+        ASSERT_EQ(1, bitmap.cardinality());
+        ASSERT_TRUE(bitmap.contains(2));
+    }
+
+    // A comma is not a delimiter: "hello,world" is one token that no row has.
+    {
+        roaring::Roaring bitmap;
+        std::string pattern = std::string("hello,world");
+        Slice query(pattern);
+        ASSERT_OK(iter->read_from_inverted_index("c0", &query, InvertedIndexQueryType::MATCH_ANY_QUERY, &bitmap));
+        ASSERT_EQ(0, bitmap.cardinality());
+    }
+
+    delete iter;
+}
+
 TEST_F(BuiltinInvertedIndexTest, test_get_next_prefix) {
     // Normal case
     ASSERT_EQ("abd", get_next_prefix(Slice("abc")));
@@ -733,7 +851,8 @@ TEST_F(BuiltinInvertedIndexTest, test_writer_create_unsupported_type) {
 // Test BuiltinInvertedWriter with TYPE_CHAR and different parsers
 TEST_F(BuiltinInvertedIndexTest, test_writer_char_and_parsers) {
     std::vector<InvertedIndexParserType> parsers = {InvertedIndexParserType::PARSER_STANDARD,
-                                                    InvertedIndexParserType::PARSER_CHINESE};
+                                                    InvertedIndexParserType::PARSER_CHINESE,
+                                                    InvertedIndexParserType::PARSER_WHITESPACE};
 
     for (auto parser_type : parsers) {
         TabletIndex tablet_index;
