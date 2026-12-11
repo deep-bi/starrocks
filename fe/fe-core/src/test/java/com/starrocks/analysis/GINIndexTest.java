@@ -135,6 +135,12 @@ public class GINIndexTest extends PlanTestBase {
                     put(IndexAnalyzer.INVERTED_INDEX_PARSER_KEY, IndexAnalyzer.INVERTED_INDEX_PARSER_WHITESPACE);
                 }}, KeysType.DUP_KEYS));
 
+        Assertions.assertDoesNotThrow(
+                () -> IndexAnalyzer.checkInvertedIndexValid(c2, new HashMap<String, String>() {{
+                    put(IMP_LIB.name().toLowerCase(Locale.ROOT), InvertedIndexImpType.BUILTIN.name());
+                    put(IndexAnalyzer.INVERTED_INDEX_PARSER_KEY, IndexAnalyzer.INVERTED_INDEX_PARSER_WHITESPACE);
+                }}, KeysType.DUP_KEYS));
+
         new MockUp<RunMode>() {
             @Mock
             public boolean isSharedDataMode() {
@@ -147,6 +153,14 @@ public class GINIndexTest extends PlanTestBase {
                 () -> IndexAnalyzer.checkInvertedIndexValid(c2, properties, KeysType.DUP_KEYS));
         Assertions.assertEquals(InvertedIndexImpType.BUILTIN.name().toLowerCase(Locale.ROOT),
                 properties.get(IMP_LIB.name().toLowerCase(Locale.ROOT)));
+
+        // The whitespace parser is accepted with the builtin default of shared-data clusters.
+        Map<String, String> whitespaceProperties = new HashMap<>();
+        whitespaceProperties.put(IndexAnalyzer.INVERTED_INDEX_PARSER_KEY, IndexAnalyzer.INVERTED_INDEX_PARSER_WHITESPACE);
+        Assertions.assertDoesNotThrow(
+                () -> IndexAnalyzer.checkInvertedIndexValid(c2, whitespaceProperties, KeysType.DUP_KEYS));
+        Assertions.assertEquals(InvertedIndexImpType.BUILTIN.name().toLowerCase(Locale.ROOT),
+                whitespaceProperties.get(IMP_LIB.name().toLowerCase(Locale.ROOT)));
 
         Assertions.assertThrows(
                 SemanticException.class,
