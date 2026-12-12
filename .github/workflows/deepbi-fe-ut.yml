@@ -84,12 +84,12 @@ jobs:
           java -version
           df -h .
           free -h
-          ./run-fe-ut.sh -j 2
+          ./run-fe-ut.sh -j 2 2>&1 | tee "$RUNNER_TEMP/fe-ut.log"
 
       - name: Run Java-extension unit tests
         id: java-tests
         if: ${{ !cancelled() && (steps.fe-tests.outcome == 'success' || steps.fe-tests.outcome == 'failure') }}
-        run: ./run-java-exts-ut.sh
+        run: ./run-java-exts-ut.sh 2>&1 | tee "$RUNNER_TEMP/java-ut.log"
 
       - name: Validate FE test reports
         if: ${{ !cancelled() && steps.fe-tests.outcome != 'skipped' }}
@@ -104,6 +104,17 @@ jobs:
             --pattern 'java-extensions/**/target/surefire-reports/TEST-*.xml' \
             --output ut-reports/java-summary.json
 
+      - name: Write test report
+        if: ${{ !cancelled() && steps.fe-tests.outcome != 'skipped' }}
+        continue-on-error: true
+        env:
+          FE_TESTS: ${{ steps.fe-tests.outcome }}
+          JAVA_TESTS: ${{ steps.java-tests.outcome }}
+        run: |
+          python3 .github/scripts/ut_report.py --step "FE unit tests=$FE_TESTS" \
+            --step "Java-extension unit tests=$JAVA_TESTS" \
+            --log "$RUNNER_TEMP/fe-ut.log" --log "$RUNNER_TEMP/java-ut.log"
+
       - name: Upload FE test reports
         if: always()
         uses: actions/upload-artifact@v6
@@ -117,6 +128,9 @@ jobs:
             java-extensions/**/target/surefire-reports/*.xml
             java-extensions/**/target/surefire-reports/*.txt
             java-extensions/**/target/surefire-reports/*.dump*
+            extensions/**/target/surefire-reports/*.xml
+            extensions/**/target/surefire-reports/*.txt
+            extensions/**/target/surefire-reports/*.dump*
           if-no-files-found: warn
           retention-days: 3
           compression-level: 9
