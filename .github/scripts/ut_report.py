@@ -13,7 +13,8 @@ import xml.etree.ElementTree as ET
 LIMIT = 100
 WIDTH = 200
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-MAVEN_ERROR = re.compile(r"\[ERROR\] (?:\S+\.java:\[\d+|Failed to execute goal )")
+# javac prints File.java:[line,column], checkstyle File.java:line[:column]:
+MAVEN_ERROR = re.compile(r"\[ERROR\] (?:\S+\.java:(?:\[\d+|\d+(?::\d+)?: )|Failed to execute goal )")
 COUNTS = ("reports", "tests", "failures", "errors", "skipped")
 
 
