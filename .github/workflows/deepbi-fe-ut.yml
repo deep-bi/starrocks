@@ -24,6 +24,9 @@ jobs:
       MAVEN_ARGS: --batch-mode --no-transfer-progress --fail-at-end
       THRIFT_VERSION: 0.24.0
       THRIFT_SHA256: e0fa5839a4c5c1d631b0931cf2c554ebbfa4e2fee3a9fb3ffd4f82ce4396c6e4
+      # On runners hosted on AWS the AWS SDK finds a region by itself, and tests that expect none fail.
+      # The test steps also unset AWS_REGION and AWS_DEFAULT_REGION.
+      AWS_EC2_METADATA_DISABLED: 'true'
 
     steps:
       - uses: actions/checkout@v6
@@ -84,12 +87,16 @@ jobs:
           java -version
           df -h .
           free -h
+          echo "AWS variables: $(env | grep -o '^AWS_[A-Z0-9_]*' | sort | tr '\n' ' ')"
+          unset AWS_REGION AWS_DEFAULT_REGION
           ./run-fe-ut.sh -j 2 2>&1 | tee "$RUNNER_TEMP/fe-ut.log"
 
       - name: Run Java-extension unit tests
         id: java-tests
         if: ${{ !cancelled() && (steps.fe-tests.outcome == 'success' || steps.fe-tests.outcome == 'failure') }}
-        run: ./run-java-exts-ut.sh 2>&1 | tee "$RUNNER_TEMP/java-ut.log"
+        run: |
+          unset AWS_REGION AWS_DEFAULT_REGION
+          ./run-java-exts-ut.sh 2>&1 | tee "$RUNNER_TEMP/java-ut.log"
 
       - name: Validate FE test reports
         if: ${{ !cancelled() && steps.fe-tests.outcome != 'skipped' }}
