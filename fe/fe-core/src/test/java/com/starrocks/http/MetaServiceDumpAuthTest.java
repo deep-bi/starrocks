@@ -68,7 +68,10 @@ public class MetaServiceDumpAuthTest extends StarRocksHttpTestCase {
                                              byte[] authResponse) {
                 if (NON_ADMIN_USER.equals(user)
                         && NON_ADMIN_PASSWORD.equals(new String(authResponse, StandardCharsets.UTF_8))) {
-                    return UserIdentity.createAnalyzedUserIdentWithIp(NON_ADMIN_USER, "%");
+                    UserIdentity identity = UserIdentity.createAnalyzedUserIdentWithIp(NON_ADMIN_USER, "%");
+                    // like the real login, set the user on the context: WebBaseAction authorizes on it
+                    context.setCurrentUserIdentity(identity);
+                    return identity;
                 }
                 return inv.proceed();
             }
@@ -90,8 +93,8 @@ public class MetaServiceDumpAuthTest extends StarRocksHttpTestCase {
         };
         new MockUp<BaseAction>() {
             @Mock
-            public void checkUserOwnsAdminRole(Invocation inv, UserIdentity currentUser) throws AccessDeniedException {
-                if (NON_ADMIN_USER.equals(currentUser.getUser())) {
+            public void checkUserOwnsAdminRole(Invocation inv, ConnectContext context) throws AccessDeniedException {
+                if (NON_ADMIN_USER.equals(context.getCurrentUserIdentity().getUser())) {
                     throw new AccessDeniedException();
                 }
                 inv.proceed();
