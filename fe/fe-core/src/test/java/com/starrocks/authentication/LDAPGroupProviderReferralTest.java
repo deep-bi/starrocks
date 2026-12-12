@@ -25,9 +25,9 @@ import javax.naming.NamingException;
 import javax.naming.PartialResultException;
 import javax.naming.directory.BasicAttribute;
 import javax.naming.directory.BasicAttributes;
-import javax.naming.directory.DirContext;
 import javax.naming.directory.SearchControls;
 import javax.naming.directory.SearchResult;
+import javax.naming.ldap.LdapContext;
 
 /**
  * Covers a group search that ends with an exception after returning its entries, as Active Directory does.
@@ -36,7 +36,7 @@ import javax.naming.directory.SearchResult;
  * other partitions (DNS zones, configuration). JNDI does not follow them and throws
  * {@link PartialResultException} at the end of the enumeration, after every group has been returned. An
  * in-memory directory cannot produce this (JNDI asks it to return referral entries as plain entries), so the
- * directory here is a mocked {@link DirContext}.
+ * directory here is a mocked {@link LdapContext}.
  */
 class LDAPGroupProviderReferralTest {
 
@@ -65,8 +65,17 @@ class LDAPGroupProviderReferralTest {
         Mockito.when(results.hasMore()).thenReturn(true, true).thenThrow(endOfSearch);
         Mockito.when(results.next()).thenReturn(group("SR Analysts", ALICE_DN),
                 group("Data Platform", ALICE_DN, BOB_DN));
+        // the group search reads with hasMoreElements(); JNDI's LDAP enumerations answer it with hasMore(),
+        // and with false once hasMore() throws
+        Mockito.when(results.hasMoreElements()).thenAnswer(invocation -> {
+            try {
+                return results.hasMore();
+            } catch (NamingException e) {
+                return false;
+            }
+        });
 
-        DirContext ctx = Mockito.mock(DirContext.class);
+        LdapContext ctx = Mockito.mock(LdapContext.class);
         Mockito.when(ctx.search(Mockito.anyString(), Mockito.anyString(), Mockito.any(SearchControls.class)))
                 .thenReturn(results);
 
