@@ -620,11 +620,11 @@ public class LoadPrimarySelectionTest {
             primaries.put(location.getTablet_id(), location.getNode_ids().get(0));
         }
         for (TOlapTablePartition partition : sink.getPartition().getPartitions()) {
-            List<Long> baseTablets = partition.getIndexes().get(0).getTablets();
+            List<Long> baseTablets = partition.getIndexes().get(0).getTablet_ids();
             for (TOlapTableIndexTablets index : partition.getIndexes()) {
                 for (int bucket = 0; bucket < baseTablets.size(); bucket++) {
                     Assertions.assertEquals(primaries.get(baseTablets.get(bucket)),
-                            primaries.get(index.getTablets().get(bucket)));
+                            primaries.get(index.getTablet_ids().get(bucket)));
                 }
             }
         }
