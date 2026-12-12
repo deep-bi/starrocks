@@ -13,8 +13,11 @@ import xml.etree.ElementTree as ET
 LIMIT = 100
 WIDTH = 200
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# javac prints File.java:[line,column], checkstyle File.java:line[:column]:
-MAVEN_ERROR = re.compile(r"\[ERROR\] (?:\S+\.java:(?:\[\d+|\d+(?::\d+)?: )|Failed to execute goal )")
+# javac prints File.java:[line,column], checkstyle File.java:line[:column]:, and the JaCoCo coverage
+# check names the missed limits in warnings before it fails the build
+MAVEN_ERROR = re.compile(r"\[ERROR\] (?:\S+\.java:(?:\[\d+|\d+(?::\d+)?: )|Failed to execute goal )"
+                         r"|\[WARNING\] Rule violated for ")
+LEVEL = re.compile(r"\[(?:ERROR|WARNING)\]\s*")
 COUNTS = ("reports", "tests", "failures", "errors", "skipped")
 
 
@@ -74,7 +77,8 @@ def maven_errors(paths, workspace):
                 follow = False
                 for line in stream:
                     line = ANSI.sub("", line).strip()
-                    body = line[len("[ERROR]"):].strip() if line.startswith("[ERROR]") else line
+                    level = LEVEL.match(line)
+                    body = line[level.end():] if level else line
                     if follow and body.startswith(("symbol:", "location:")):
                         entries[-1] += "; " + " ".join(body.split())
                         continue

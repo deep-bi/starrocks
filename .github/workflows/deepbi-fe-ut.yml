@@ -79,8 +79,30 @@ jobs:
           cmake --build "$RUNNER_TEMP/thrift-build" --parallel 2
           cmake --install "$RUNNER_TEMP/thrift-build"
 
+      # Runs first, on a fresh checkout: when FE tests fail, the FE run skips this module and leaves
+      # fe-core's classes instrumented by JaCoCo.
+      - name: Run warehouse extension unit tests
+        id: warehouse-tests
+        timeout-minutes: 60
+        working-directory: fe
+        env:
+          # fe-core runs its code generators with $PYTHON, or python when unset. run-fe-ut.sh sets it in env.sh.
+          PYTHON: python3
+        run: |
+          unset AWS_REGION AWS_DEFAULT_REGION
+          mvn verify -pl ../extensions/warehouse -am -DskipTests -Dwarehouse.ext.skipTests=false 2>&1 \
+            | tee "$RUNNER_TEMP/warehouse-ut.log"
+
+      - name: Validate warehouse extension test reports
+        if: ${{ !cancelled() && steps.warehouse-tests.outcome != 'skipped' }}
+        run: |
+          python3 .github/scripts/check_ut_reports.py --label 'Warehouse extension' \
+            --pattern 'extensions/warehouse/target/surefire-reports/TEST-*.xml' \
+            --output ut-reports/warehouse-summary.json
+
       - name: Run FE unit tests
         id: fe-tests
+        if: ${{ !cancelled() && (steps.warehouse-tests.outcome == 'success' || steps.warehouse-tests.outcome == 'failure') }}
         timeout-minutes: 330
         run: |
           "$THRIFT" --version
@@ -115,12 +137,13 @@ jobs:
         if: ${{ !cancelled() && steps.fe-tests.outcome != 'skipped' }}
         continue-on-error: true
         env:
+          WAREHOUSE_TESTS: ${{ steps.warehouse-tests.outcome }}
           FE_TESTS: ${{ steps.fe-tests.outcome }}
           JAVA_TESTS: ${{ steps.java-tests.outcome }}
         run: |
-          python3 .github/scripts/ut_report.py --step "FE unit tests=$FE_TESTS" \
-            --step "Java-extension unit tests=$JAVA_TESTS" \
-            --log "$RUNNER_TEMP/fe-ut.log" --log "$RUNNER_TEMP/java-ut.log"
+          python3 .github/scripts/ut_report.py --step "Warehouse extension unit tests=$WAREHOUSE_TESTS" \
+            --step "FE unit tests=$FE_TESTS" --step "Java-extension unit tests=$JAVA_TESTS" \
+            --log "$RUNNER_TEMP/warehouse-ut.log" --log "$RUNNER_TEMP/fe-ut.log" --log "$RUNNER_TEMP/java-ut.log"
 
       - name: Upload FE test reports
         if: always()
