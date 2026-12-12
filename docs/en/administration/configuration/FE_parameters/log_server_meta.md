@@ -678,7 +678,7 @@ This topic introduces the following types of FE configurations:
 - Unit: -
 - Is mutable: No
 - Description: Whether BEs and CNs serve `be_http_port` over HTTPS. Set this item to `true` when the BE item `be_http_ssl_enable` is `true`. The FE then redirects Stream Load, batch write, and Stream Load transaction requests to `https://<backend_host>:<be_http_port>`. Otherwise it redirects them to `http`. A BE or CN serves this port either as plain HTTP or as HTTPS, so the setting applies to all BEs and CNs. It must be the same on all FEs. It does not change the redirect from a follower FE to the leader FE.
-- Introduced in: 4.0.16-deepbi1, 4.1.8-deepbi1
+- Introduced in: 3.5.5-deepbi2, 4.0.16-deepbi1, 4.1.8-deepbi1
 
 ### `brpc_idle_wait_max_time`
 
@@ -1097,7 +1097,7 @@ This topic introduces the following types of FE configurations:
 - Description: The maximum number of concurrent connections per role to the FE node, as comma-separated entries in the form `<role-pattern>:<max-connections>`, for example `analyst:20,AD_*:50`. A role pattern is a role name, or a name with `*` as a wildcard. When several patterns match a role, the one with the most literal characters applies. On a tie, an exact role name wins over a pattern with `*`, and otherwise the earlier entry wins. Roles that match no pattern have no role limit.<br/>
   A connection counts against every limited role that is active in its session when it is established, including the roles granted to the user's external groups. If any of those roles has reached its limit, the connection is rejected, and a MySQL client gets error 1203 (`ER_TOO_MANY_USER_CONNECTIONS`). `SET ROLE` later in the session doesn't change what the connection counts against. A connection that switches to another user counts against the roles of that user instead.<br/>
   MySQL connections, HTTP SQL API sessions and Arrow Flight SQL sessions count. Other HTTP requests and Stream Load don't.
-- Introduced in: 4.0.16-deepbi1, 4.1.8-deepbi1
+- Introduced in: 3.5.5-deepbi2, 4.0.16-deepbi1, 4.1.8-deepbi1
 
 ### `query_port`
 
