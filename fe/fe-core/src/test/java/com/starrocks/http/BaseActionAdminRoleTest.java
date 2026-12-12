@@ -19,6 +19,7 @@ import com.starrocks.authorization.AccessDeniedException;
 import com.starrocks.authorization.AuthorizationMgr;
 import com.starrocks.authorization.DefaultAuthorizationProvider;
 import com.starrocks.authorization.MockedLocalMetaStore;
+import com.starrocks.authorization.PrivilegeBuiltinConstants;
 import com.starrocks.authorization.RBACMockedMetadataMgr;
 import com.starrocks.catalog.UserIdentity;
 import com.starrocks.http.rest.RestBaseAction;
@@ -32,6 +33,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 // Regression coverage for BaseAction#checkUserOwnsAdminRole not expanding nested role grants,
 // e.g. a role granted db_admin/user_admin and then granted to a user (rather than db_admin/user_admin
@@ -143,6 +148,86 @@ public class BaseActionAdminRoleTest {
                 "grant plain_role to plain_user;", ctx), ctx);
 
         setCurrentUserAndRoles(ctx, plainUser);
+        Assertions.assertThrows(AccessDeniedException.class, () -> action.assertOwnsAdminRole(ctx));
+
+        setCurrentUserAndRoles(ctx, UserIdentity.ROOT);
+    }
+
+    @Test
+    public void testGrantedButInactiveAdminRolesCount() throws Exception {
+        // a login with activate_all_roles_on_login off activates only default roles, and an HTTP request cannot run
+        // SET ROLE: the roles granted to the user count whether active or not
+        GlobalVariable.setActivateAllRolesOnLogin(false);
+        TestableRestBaseAction action = new TestableRestBaseAction();
+        UserIdentity directAdminUser = createUser("direct_inactive_admin_user");
+        UserIdentity nestedAdminUser = createUser("nested_inactive_admin_user");
+        UserIdentity partialAdminUser = createUser("partial_inactive_admin_user");
+
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser(
+                "grant db_admin, user_admin to direct_inactive_admin_user;", ctx), ctx);
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser(
+                "create role inactive_admins;", ctx), ctx);
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser(
+                "grant db_admin, user_admin to role inactive_admins;", ctx), ctx);
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser(
+                "grant inactive_admins to nested_inactive_admin_user;", ctx), ctx);
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser(
+                "grant db_admin to partial_inactive_admin_user;", ctx), ctx);
+
+        for (UserIdentity user : List.of(directAdminUser, nestedAdminUser)) {
+            setCurrentUserAndRoles(ctx, user);
+            Set<Long> sessionRoleIds = new HashSet<>(ctx.getCurrentRoleIds());
+            // no granted role is a default role, so the session alone carries no admin role
+            Assertions.assertFalse(GlobalStateMgr.getCurrentState().getAuthorizationMgr()
+                    .getAllPredecessorRoleIds(sessionRoleIds).contains(PrivilegeBuiltinConstants.DB_ADMIN_ROLE_ID));
+            Assertions.assertDoesNotThrow(() -> action.assertOwnsAdminRole(ctx));
+            // the check reads the granted roles without activating them
+            Assertions.assertEquals(sessionRoleIds, ctx.getCurrentRoleIds());
+        }
+
+        // granted, but without user_admin
+        setCurrentUserAndRoles(ctx, partialAdminUser);
+        Assertions.assertThrows(AccessDeniedException.class, () -> action.assertOwnsAdminRole(ctx));
+
+        setCurrentUserAndRoles(ctx, UserIdentity.ROOT);
+    }
+
+    @Test
+    public void testGroupRolesCount() throws Exception {
+        // roles a login takes from the user's groups are not granted to the user, so the session roles keep counting
+        GlobalVariable.setActivateAllRolesOnLogin(false);
+        TestableRestBaseAction action = new TestableRestBaseAction();
+        UserIdentity groupAdminUser = createUser("group_admin_user");
+        DDLStmtExecutor.execute(UtFrameUtils.parseStmtWithNewParser(
+                "grant db_admin, user_admin to external group admin_group;", ctx), ctx);
+
+        ctx.setCurrentUserIdentity(groupAdminUser);
+        ctx.setCurrentRoleIds(groupAdminUser, Set.of("admin_group"));
+        Assertions.assertDoesNotThrow(() -> action.assertOwnsAdminRole(ctx));
+
+        setCurrentUserAndRoles(ctx, UserIdentity.ROOT);
+    }
+
+    @Test
+    public void testSecurityIntegrationUserCountsSessionRoles() {
+        // a security integration user has no stored account: only the roles its login activated count
+        TestableRestBaseAction action = new TestableRestBaseAction();
+        ctx.setCurrentUserIdentity(UserIdentity.createEphemeralUserIdent("si_admin_user", "%"));
+
+        ctx.setCurrentRoleIds(new HashSet<>(Set.of(PrivilegeBuiltinConstants.DB_ADMIN_ROLE_ID,
+                PrivilegeBuiltinConstants.USER_ADMIN_ROLE_ID)));
+        Assertions.assertDoesNotThrow(() -> action.assertOwnsAdminRole(ctx));
+
+        ctx.setCurrentRoleIds(new HashSet<>());
+        Assertions.assertThrows(AccessDeniedException.class, () -> action.assertOwnsAdminRole(ctx));
+
+        setCurrentUserAndRoles(ctx, UserIdentity.ROOT);
+    }
+
+    @Test
+    public void testMissingUserIsDenied() {
+        TestableRestBaseAction action = new TestableRestBaseAction();
+        ctx.setCurrentUserIdentity(null);
         Assertions.assertThrows(AccessDeniedException.class, () -> action.assertOwnsAdminRole(ctx));
 
         setCurrentUserAndRoles(ctx, UserIdentity.ROOT);

@@ -326,8 +326,28 @@ public abstract class BaseAction implements IAction {
         }
     }
 
+    /**
+     * Counts the roles the login activated and, for a user with a stored account, every role granted to it, active or
+     * not: an HTTP request cannot run SET ROLE. A security integration user has no stored account, so only its session
+     * roles count.
+     */
     protected void checkUserOwnsAdminRole(ConnectContext connectContext) throws AccessDeniedException {
-        verifyUserOwnsAdminRole(connectContext.getCurrentUserIdentity(), connectContext.getCurrentRoleIds());
+        UserIdentity currentUser = connectContext.getCurrentUserIdentity();
+        if (currentUser == null) {
+            throw new AccessDeniedException();
+        }
+        Set<Long> roleIds = new HashSet<>();
+        if (connectContext.getCurrentRoleIds() != null) {
+            roleIds.addAll(connectContext.getCurrentRoleIds());
+        }
+        if (!currentUser.isEphemeral()) {
+            try {
+                roleIds.addAll(GlobalStateMgr.getCurrentState().getAuthorizationMgr().getRoleIdsByUser(currentUser));
+            } catch (PrivilegeException e) {
+                throw new AccessDeniedException();
+            }
+        }
+        verifyUserOwnsAdminRole(currentUser, roleIds);
     }
 
     private void verifyUserOwnsAdminRole(UserIdentity currentUser, Set<Long> userOwnedRoles) throws AccessDeniedException {
