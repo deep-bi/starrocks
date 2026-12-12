@@ -141,7 +141,7 @@ The attribute used as the identifier for the group name.
 
 ##### `ldap_search_page_size`
 
-Optional. Configures the number of LDAP entries fetched per page during group search operations. Default: No paging
+Optional. Configures the number of LDAP entries fetched per page during group search operations. Valid values: 1 or greater. Default: No paging
 
 #### `ldap_search_user_arg` parameter group
 

@@ -628,6 +628,7 @@ public class LDAPGroupProvider extends GroupProvider {
         // that names no property. Both after prepareForActivation() has already paid a full directory walk.
         validateIntegerProp(properties, LDAP_CACHE_REFRESH_INTERVAL, 1, Integer.MAX_VALUE);
         validateIntegerProp(properties, LDAP_CACHE_MAX_STALE_TIME, 0, Integer.MAX_VALUE);
+        validateIntegerProp(properties, LDAP_SEARCH_PAGE_SIZE, 1, Integer.MAX_VALUE);
 
         if ((properties.get(LDAP_GROUP_DN) == null && properties.get(LDAP_GROUP_FILTER) == null) ||
                 (properties.get(LDAP_GROUP_DN) != null && properties.get(LDAP_GROUP_FILTER) != null)) {
