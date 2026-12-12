@@ -24,6 +24,7 @@ import com.starrocks.utframe.UtFrameUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 public class AuthorizerStmtVisitorTest {
@@ -44,6 +45,7 @@ public class AuthorizerStmtVisitorTest {
     }
 
     @Test
+    @Disabled("tests a null-catalog check from upstream #63683, which branch-4.0 does not have")
     public void testShowCreateDbStatementWithNullCatalog() throws Exception {
         // Test case to cover line 549 in AuthorizerStmtVisitor.java
         // This should trigger the noCatalogSelected exception when current catalog is null
@@ -68,6 +70,7 @@ public class AuthorizerStmtVisitorTest {
     }
 
     @Test
+    @Disabled("tests a null-catalog check from upstream #63683, which branch-4.0 does not have")
     public void testRecoverDbStatementWithNullCatalog() throws Exception {
         // Test case to cover line 567 in AuthorizerStmtVisitor.java
         // This should trigger the noCatalogSelected exception when current catalog is null
