@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deepbi-fe-ut
+  group: deepbi-fe-ut-${{ github.ref }}
   queue: max
   cancel-in-progress: false
 
