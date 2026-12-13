@@ -40,8 +40,12 @@
 #include <string>
 #include <utility>
 
+#include "base/network/network_util.h"
 #include "base/time/monotime.h"
+#include "base/utility/defer_op.h"
+#include "common/config_network_fwd.h"
 #include "common/config_runtime_fwd.h"
+#include "common/system/backend_options.h"
 #include "exec/exec_env.h"
 #include "exec_primitive/data_sink.h"
 #include "gen_cpp/Types_types.h"
@@ -53,6 +57,7 @@
 namespace starrocks {
 
 using orchestration::FragmentMgr;
+using orchestration::to_load_error_http_path;
 
 // Mock used for this unittest
 PlanFragmentExecutor::PlanFragmentExecutor(const QueryExecutionServices* query_execution_services,
@@ -134,6 +139,29 @@ std::shared_ptr<MemTracker> FragmentMgrTest::_previous_process_mem_tracker;
 std::shared_ptr<MemTracker> FragmentMgrTest::_previous_query_pool_mem_tracker;
 std::shared_ptr<MemTracker> FragmentMgrTest::_process_mem_tracker;
 std::shared_ptr<MemTracker> FragmentMgrTest::_query_pool_mem_tracker;
+
+// The load error link: the ErrorURL of Stream Load and the tracking URL that the FE shows for other loads.
+TEST(LoadErrorHttpPathTest, follows_be_http_ssl_enable) {
+    const bool saved_ssl_enable = config::be_http_ssl_enable;
+    const std::string saved_host = BackendOptions::get_localhost();
+    const std::string saved_ip = BackendOptions::get_local_ip();
+    DeferOp restore([&]() {
+        config::be_http_ssl_enable = saved_ssl_enable;
+        BackendOptions::set_localhost(saved_host, saved_ip);
+    });
+    BackendOptions::set_localhost("be1.example.com", "10.0.0.1");
+    const std::string file = "error_log_test";
+
+    EXPECT_EQ("", to_load_error_http_path(""));
+    config::be_http_ssl_enable = false;
+    EXPECT_EQ("http://" + get_host_port(BackendOptions::get_resolved_ip(), config::be_http_port) +
+                      "/api/_load_error_log?file=" + file,
+              to_load_error_http_path(file));
+    config::be_http_ssl_enable = true;
+    EXPECT_EQ("https://be1.example.com:" + std::to_string(config::be_http_port) +
+                      "/api/_load_error_log?file=" + file,
+              to_load_error_http_path(file));
+}
 
 TEST_F(FragmentMgrTest, Normal) {
     FragmentMgr mgr(ExecEnv::GetInstance(), nullptr);

@@ -26,6 +26,7 @@ set(SCHEMA_SCANNER_TEST_FILES
     schema_columns_scanner_test.cpp
     schema_fe_metrics_scanner_test.cpp
     schema_fe_tablet_schedules_scanner_test.cpp
+    schema_load_tracking_logs_scanner_test.cpp
     schema_loads_scanner_test.cpp
     schema_materialized_view_refresh_jobs_scanner_test.cpp
     schema_materialized_views_scanner_test.cpp

@@ -32,6 +32,7 @@
 #include "base/testutil/sync_point.h"
 #include "base/utility/defer_op.h"
 #include "common/config_network_fwd.h"
+#include "common/system/backend_options.h"
 #include "platform/http/ev_http_server.h"
 #include "platform/http/http_channel.h"
 #include "platform/http/http_client.h"
@@ -167,6 +168,21 @@ TEST_F(BePeerHttpTest, url_prefix_follows_be_http_ssl_enable) {
     EXPECT_EQ("https://127.0.0.1:8443", be_peer_http::url_prefix("127.0.0.1", 8443));
     EXPECT_EQ("https://fe1.example.com:8443", be_peer_http::url_prefix("fe1.example.com", 8443));
     EXPECT_EQ("https://[::1]:8443", be_peer_http::url_prefix("::1", 8443));
+}
+
+TEST_F(BePeerHttpTest, self_url_prefix_uses_registered_host_over_https) {
+    const std::string saved_host = BackendOptions::get_localhost();
+    const std::string saved_ip = BackendOptions::get_local_ip();
+    DeferOp restore([&]() { BackendOptions::set_localhost(saved_host, saved_ip); });
+    BackendOptions::set_localhost("be1.example.com", "10.0.0.1");
+    const std::string port = std::to_string(config::be_http_port);
+
+    config::be_http_ssl_enable = false;
+    EXPECT_EQ("http://10.0.0.1:" + port, be_peer_http::self_url_prefix("10.0.0.1"));
+    config::be_http_ssl_enable = true;
+    EXPECT_EQ("https://be1.example.com:" + port, be_peer_http::self_url_prefix("10.0.0.1"));
+    BackendOptions::set_localhost("::1", "::1");
+    EXPECT_EQ("https://[::1]:" + port, be_peer_http::self_url_prefix("10.0.0.1"));
 }
 
 TEST_F(BePeerHttpTest, no_ca_file_needed_over_http) {
