@@ -961,7 +961,8 @@ public class Config extends ConfigBase {
      */
     @ConfField(comment = "Set to true when BEs and CNs serve their HTTP port over TLS (be_http_ssl_enable = true). " +
             "FE then redirects Stream Load, batch write and transaction load requests to https://<backend>, " +
-            "and its /proc_profile page fetches backend profiles over https.")
+            "sends query history to backends over https, fetches backend profiles for its /proc_profile page " +
+            "over https, and shows https links to backends in SHOW TABLET and SHOW PROC.")
     public static boolean be_https_enabled = false;
 
     /**

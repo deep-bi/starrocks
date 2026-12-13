@@ -18,6 +18,7 @@
 
 #include "exec/schema_scanner/schema_helper.h"
 #include "gutil/strings/substitute.h"
+#include "http/be_peer_http.h"
 #include "http/http_client.h"
 #include "runtime/runtime_state.h"
 #include "util/time.h"
@@ -103,7 +104,7 @@ Status SchemaLoadTrackingLogsScanner::fill_chunk(ChunkPtr* chunk) {
                 // tracking message
                 if (info.__isset.urls) {
                     for (const auto& url : info.urls) {
-                        _fill_tracking_msg(url);
+                        _fill_tracking_msg(url, info.load_type);
                     }
                     std::stringstream ss;
                     std::for_each(_tracking_msg_vec.begin(), _tracking_msg_vec.end(),
@@ -132,11 +133,22 @@ Status SchemaLoadTrackingLogsScanner::fill_chunk(ChunkPtr* chunk) {
     return Status::OK();
 }
 
-void SchemaLoadTrackingLogsScanner::_fill_tracking_msg(std::string url) {
+// A Spark Load link (load type SPARK) is the tracking URL of the Spark job, such as on YARN, and keeps the default
+// CA store of curl. The other links point to load error logs on BEs, and an https one is verified against
+// be_http_ssl_ca_cert_file.
+Status SchemaLoadTrackingLogsScanner::_init_tracking_client(HttpClient* client, const std::string& url,
+                                                            const std::string& load_type) {
+    if (load_type == "SPARK") {
+        return client->init(url);
+    }
+    return be_peer_http::init_client(client, url);
+}
+
+void SchemaLoadTrackingLogsScanner::_fill_tracking_msg(const std::string& url, const std::string& load_type) {
     std::string tracking_msg;
     auto timeout = _state->query_options().query_timeout * 1000 / 2;
-    auto tracking_msg_cb = [&url, &tracking_msg, &timeout](HttpClient* client) {
-        RETURN_IF_ERROR(client->init(url));
+    auto tracking_msg_cb = [&url, &load_type, &tracking_msg, &timeout](HttpClient* client) {
+        RETURN_IF_ERROR(_init_tracking_client(client, url, load_type));
         client->set_timeout_ms(timeout);
         RETURN_IF_ERROR(client->execute(&tracking_msg));
         return Status::OK();

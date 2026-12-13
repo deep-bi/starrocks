@@ -344,10 +344,12 @@ Status EvHttpServer::start() {
 
     if (config::be_http_ssl_enable) {
         RETURN_IF_ERROR(_init_ssl_ctx());
-        // Clone, replication and the calls to the FEs use https and fail without a CA to verify the peer.
+        // Clone, replication, the calls to the FEs and the load_tracking_logs reads use https and fail
+        // without a CA to verify the peer.
         Status peer_tls = be_peer_http::check_tls_config();
         if (!peer_tls.ok()) {
-            LOG(WARNING) << peer_tls.message() << ". Clone, replication and CREATE FILE downloads will fail.";
+            LOG(WARNING) << peer_tls.message()
+                         << ". Clone, replication, CREATE FILE downloads and load_tracking_logs will fail.";
         }
     }
 
