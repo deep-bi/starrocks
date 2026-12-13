@@ -452,8 +452,16 @@ public class Repository implements Writable, GsonPostProcessable {
 
     public Status getSnapshotInfoFile(String label, String backupTimestamp, List<BackupJobInfo> infos) {
         String remoteInfoFilePath = assembleJobInfoFilePath(label, -1) + backupTimestamp;
-        File localInfoFile = new File(BackupHandler.BACKUP_ROOT_DIR + PATH_DELIMITER
-                + "info_" + System.currentTimeMillis());
+        // Reads can run at the same time, and the download replaces a file that exists at its local path, so each
+        // read gets a directory of its own
+        File localDir;
+        try {
+            localDir = Files.createTempDirectory(BackupHandler.BACKUP_ROOT_DIR, "info_").toFile();
+        } catch (IOException e) {
+            return new Status(ErrCode.COMMON_ERROR, "Failed to create a local directory for the job info of snapshot "
+                    + label + ". msg: " + e.getMessage());
+        }
+        File localInfoFile = new File(localDir, "info");
         try {
             Status st = download(remoteInfoFilePath, localInfoFile.getPath());
             if (!st.ok()) {
@@ -468,6 +476,9 @@ public class Repository implements Writable, GsonPostProcessable {
         } finally {
             if (!localInfoFile.delete()) {
                 LOG.warn("Failed to delete file, filepath={}", localInfoFile.getAbsolutePath());
+            }
+            if (!localDir.delete()) {
+                LOG.warn("Failed to delete directory, path={}", localDir.getAbsolutePath());
             }
         }
 
