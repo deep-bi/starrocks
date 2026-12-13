@@ -42,6 +42,8 @@ public class BackupHandlerDropSnapshotTest {
     private final Set<String> failingSnapshots = new HashSet<>();
     private final List<String> deletedSnapshots = new ArrayList<>();
     private final List<String> timestampCalls = new ArrayList<>();
+    private final List<String> listedSnapshots = new ArrayList<>(List.of("snapshot1", "snapshot2", "snapshot3"));
+    private Status listStatus = Status.OK;
     private Status timestampStatus = Status.OK;
 
     private BackupHandler handler;
@@ -58,6 +60,12 @@ public class BackupHandlerDropSnapshotTest {
             }
         };
         new MockUp<Repository>() {
+            @Mock
+            public Status listSnapshots(List<String> snapshotNames) {
+                snapshotNames.addAll(listedSnapshots);
+                return listStatus;
+            }
+
             @Mock
             public Status deleteSnapshot(String snapshotName) {
                 if (failingSnapshots.contains(snapshotName)) {
@@ -119,6 +127,29 @@ public class BackupHandlerDropSnapshotTest {
     }
 
     @Test
+    public void testDropSnapshotNotInRepository() throws Exception {
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("snapshot9");
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("Snapshot 'snapshot9' does not exist in repository test_repo"),
+                e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty());
+        Assertions.assertFalse(isSeqLockHeld());
+    }
+
+    @Test
+    public void testDropSnapshotListingFails() throws Exception {
+        listStatus = new Status(Status.ErrCode.COMMON_ERROR, "listing failed");
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("snapshot1");
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("Failed to list snapshots in repository test_repo"),
+                e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty());
+        Assertions.assertFalse(isSeqLockHeld());
+    }
+
+    @Test
     public void testDropSnapshotSingleSnapshotFailure() throws Exception {
         failingSnapshots.add("snapshot1");
         DropSnapshotStmt stmt = stmt(REPO);
@@ -154,6 +185,17 @@ public class BackupHandlerDropSnapshotTest {
         Assertions.assertTrue(e.getMessage().contains("Failed to drop 1 out of 3 snapshots"), e.getMessage());
         // a failing snapshot does not stop the others from being dropped
         Assertions.assertEquals(List.of("snapshot1", "snapshot3"), deletedSnapshots);
+    }
+
+    @Test
+    public void testDropSnapshotMultipleSnapshotsOneNotInRepository() {
+        // one unknown name stops the statement before any snapshot is dropped
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.addSnapshotName("snapshot1");
+        stmt.addSnapshotName("snapshot9");
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("Snapshot 'snapshot9' does not exist"), e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty());
     }
 
     @Test

@@ -86,6 +86,15 @@ public class RepositoryDeleteSnapshotTest {
     }
 
     @Test
+    public void testDeleteSnapshotRejectsNameWithSlash() {
+        Status status = repo.deleteSnapshot("snap1/part");
+        Assertions.assertFalse(status.ok());
+        Assertions.assertTrue(status.getErrMsg().contains("Invalid snapshot name"), status.getErrMsg());
+        Assertions.assertTrue(deletedPaths.isEmpty());
+        Assertions.assertTrue(listedPaths.isEmpty());
+    }
+
+    @Test
     public void testDeleteSnapshotRemovesDirectoryMarkerWhenNothingIsLeft() {
         Status status = repo.deleteSnapshot("snap1");
 
