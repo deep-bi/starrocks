@@ -317,4 +317,69 @@ public class BackupHandlerDropSnapshotTest {
         Assertions.assertTrue(e.getMessage().contains("Must specify snapshot name or timestamp filter"), e.getMessage());
         Assertions.assertFalse(isSeqLockHeld());
     }
+
+    @Test
+    public void testDropSnapshotUsedByRunningBackup() throws Exception {
+        BackupJob job = new BackupJob("snapshot1", 10, "test_db", new ArrayList<>(), 10000, null, 1);
+        handler.dbIdToBackupOrRestoreJob.put(job.getDbId(), job);
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("snapshot1");
+
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("'snapshot1' is used by a running backup or restore job"),
+                e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty());
+        Assertions.assertFalse(isSeqLockHeld());
+    }
+
+    @Test
+    public void testDropSnapshotsOneUsedByRunningBackup() {
+        // one snapshot in use stops the IN list before any snapshot is dropped
+        BackupJob job = new BackupJob("snapshot2", 10, "test_db", new ArrayList<>(), 10000, null, 1);
+        handler.dbIdToBackupOrRestoreJob.put(job.getDbId(), job);
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.addSnapshotName("snapshot1");
+        stmt.addSnapshotName("snapshot2");
+
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("'snapshot2' is used by a running backup or restore job"),
+                e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty());
+    }
+
+    @Test
+    public void testDropSnapshotByTimestampUsedByRunningRestore() throws Exception {
+        // a restore in progress keeps its snapshot even when the timestamp filter matches it
+        RestoreJob job = new RestoreJob("snapshot1", "2024-01-01-00-00-00", 10, "test_db", null, false, 3, 10000,
+                null, 1, null, null);
+        handler.dbIdToBackupOrRestoreJob.put(job.getDbId(), job);
+        timestampMatches.addAll(List.of("snapshot1", "snapshot2"));
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setTimestampOperator("<=");
+        stmt.setTimestamp("2024-01-01-12-00-00");
+
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("'snapshot1' is used by a running backup or restore job"),
+                e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty());
+        Assertions.assertFalse(isSeqLockHeld());
+    }
+
+    @Test
+    public void testDropSnapshotNotUsedByOtherJobs() throws Exception {
+        // a finished job, or a running one of another snapshot or repository, does not stop the drop
+        BackupJob finished = new BackupJob("snapshot1", 10, "test_db", new ArrayList<>(), 10000, null, 1);
+        finished.state = BackupJob.BackupJobState.FINISHED;
+        BackupJob otherSnapshot = new BackupJob("snapshot2", 11, "test_db", new ArrayList<>(), 10000, null, 1);
+        BackupJob otherRepository = new BackupJob("snapshot1", 12, "test_db", new ArrayList<>(), 10000, null, 2);
+        for (BackupJob job : List.of(finished, otherSnapshot, otherRepository)) {
+            handler.dbIdToBackupOrRestoreJob.put(job.getDbId(), job);
+        }
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("snapshot1");
+
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("snapshot1"), deletedSnapshots);
+    }
 }
