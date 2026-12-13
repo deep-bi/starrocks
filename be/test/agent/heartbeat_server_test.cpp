@@ -14,6 +14,7 @@
 
 #include "agent/heartbeat_server.h"
 
+#include "common/config.h"
 #include "common/process_exit.h"
 #include "gen_cpp/Types_types.h"
 #include "gtest/gtest.h"
@@ -24,6 +25,26 @@ namespace starrocks {
 // defined in common/process_exit.cpp
 extern std::atomic<bool> k_starrocks_exit;
 extern std::atomic<int64_t> k_starrocks_exit_start_ms;
+
+// The window in which a stopping BE still accepts new work once the FE has seen the shutdown only
+// opens with graceful_exit_wait_for_frontend_heartbeat on, which is off by default. The guard turns
+// it on and, when the test ends, also after a failed assertion, clears the exit state so that later
+// tests do not run as an exiting BE.
+class GracefulExitGuard {
+public:
+    GracefulExitGuard() : _old_wait(config::graceful_exit_wait_for_frontend_heartbeat) {
+        config::graceful_exit_wait_for_frontend_heartbeat = true;
+    }
+    ~GracefulExitGuard() {
+        k_starrocks_exit = false;
+        k_starrocks_exit_start_ms.store(0);
+        clear_frontend_aware_of_exit();
+        config::graceful_exit_wait_for_frontend_heartbeat = _old_wait;
+    }
+
+private:
+    const bool _old_wait;
+};
 
 TEST(HeartbeatServerTest, test_shutdown_heartbeat) {
     clear_frontend_aware_of_exit();
@@ -117,6 +138,7 @@ TEST(HeartbeatServerTest, test_unmatched_node_type_heartbeat) {
 }
 
 TEST(HeartbeatServerTest, test_frontend_aware_of_exit) {
+    GracefulExitGuard guard;
     clear_frontend_aware_of_exit();
     ASSERT_FALSE(is_frontend_aware_of_exit());
 
@@ -143,14 +165,12 @@ TEST(HeartbeatServerTest, test_frontend_aware_of_exit) {
         ASSERT_FALSE(may_redirect_to_fe_leader());
         ASSERT_TRUE(should_accept_new_request());
     }
-    k_starrocks_exit = false;
-    k_starrocks_exit_start_ms.store(0);
-    clear_frontend_aware_of_exit();
 }
 
 TEST(HeartbeatServerTest, test_acked_heartbeat_allows_redirect) {
     // New FE: last_heartbeat_time_ms is set. First value is baseline; growth opens delay
     // and BEGIN 307. This is not the missing-field legacy path.
+    GracefulExitGuard guard;
     clear_frontend_aware_of_exit();
     ASSERT_TRUE(set_process_exit());
     HeartbeatServer server;
@@ -170,10 +190,6 @@ TEST(HeartbeatServerTest, test_acked_heartbeat_allows_redirect) {
     ASSERT_TRUE(is_frontend_aware_of_exit());
     ASSERT_TRUE(may_redirect_to_fe_leader());
     ASSERT_TRUE(should_accept_new_request());
-
-    k_starrocks_exit = false;
-    k_starrocks_exit_start_ms.store(0);
-    clear_frontend_aware_of_exit();
 }
 
 } // namespace starrocks
