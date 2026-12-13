@@ -23,7 +23,9 @@ namespace starrocks {
 class HttpClient;
 
 // Requests from this BE to other BEs and to the FEs: the snapshot downloads of clone and replication
-// from be_http_port, and the CREATE FILE downloads from the FE HTTP port.
+// from be_http_port, the CREATE FILE downloads from the FE HTTP port, and the load error logs that
+// information_schema.load_tracking_logs reads. Also the links that this BE gives out to its own
+// be_http_port: load error logs and load output files.
 // With be_http_ssl_enable, every BE serves only TLS on be_http_port and the FEs must serve only
 // HTTPS (enable_http = false), so these requests use https and verify the peer against
 // be_http_ssl_ca_cert_file.
@@ -34,6 +36,10 @@ const char* scheme();
 
 // "<scheme>://<host>:<port>", with an IPv6 host in brackets.
 std::string url_prefix(const std::string& host, int port);
+
+// url_prefix() for a link to this BE's be_http_port. With be_http_ssl_enable the host is the one the BE
+// is registered with in the FE, which its certificate must name. Otherwise it is plain_host.
+std::string self_url_prefix(const std::string& plain_host);
 
 // With be_http_ssl_enable, checks that be_http_ssl_ca_cert_file is set and readable. Always OK
 // when be_http_ssl_enable is false.
