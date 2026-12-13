@@ -521,6 +521,10 @@ public interface AstVisitor<R, C> {
         return visitDDLStatement(statement, context);
     }
 
+    default R visitDropSnapshotStatement(DropSnapshotStmt statement, C context) {
+        return visitDDLStatement(statement, context);
+    }
+
     default R visitCancelBackupStatement(CancelBackupStmt statement, C context) {
         return visitStatement(statement, context);
     }

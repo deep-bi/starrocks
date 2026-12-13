@@ -25,6 +25,8 @@ import com.starrocks.catalog.Table;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 // What an incremental backup keeps of its base snapshot: read once at submit, from the base's __info and
 // __meta, and compared with the catalog when the snapshot tasks are created.
@@ -84,6 +86,14 @@ public class IncrementalBase {
     // Once the uploads finish nothing reads them, and every logged copy of the job would carry the whole base.
     public void forgetManifests() {
         manifests = Maps.newHashMap();
+    }
+
+    // The snapshots the base's files sit in; empty once the manifests are forgotten.
+    public Set<String> getHolders() {
+        return manifests.values().stream()
+                .flatMap(List::stream)
+                .map(ManifestEntry::getHolder)
+                .collect(Collectors.toSet());
     }
 
     // null when the base has no such tablet
