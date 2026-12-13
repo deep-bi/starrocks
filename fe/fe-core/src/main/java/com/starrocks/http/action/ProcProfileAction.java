@@ -235,11 +235,17 @@ public class ProcProfileAction extends WebBaseAction {
         return null;
     }
 
+    // A backend serves its HTTP port either in plain text or over TLS, as Config.be_https_enabled says. Over https,
+    // the FE checks the backend certificate against the trust store of its JVM and checks the host name.
+    static String backendUrl(String host, int port, String pathAndQuery) {
+        return (Config.be_https_enabled ? "https" : "http") + "://" + host + ":" + port + pathAndQuery;
+    }
+
     private List<ProfileFileInfo> getProfileFilesFromBE(String host, int port) {
         List<ProfileFileInfo> profileFiles = new ArrayList<>();
 
         try {
-            String url = "http://" + host + ":" + port + "/api/proc_profile/list";
+            String url = backendUrl(host, port, "/api/proc_profile/list");
             String jsonResponse = HttpUtils.get(url, null);
 
             JsonElement jsonElement = JsonParser.parseString(jsonResponse);

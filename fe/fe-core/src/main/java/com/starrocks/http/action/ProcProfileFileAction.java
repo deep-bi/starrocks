@@ -134,7 +134,7 @@ public class ProcProfileFileAction extends WebBaseAction {
         try {
             // URL encode the filename to handle special characters
             String encodedFilename = java.net.URLEncoder.encode(filename, StandardCharsets.UTF_8.toString());
-            String url = "http://" + host + ":" + port + "/proc_profile/file?filename=" + encodedFilename;
+            String url = ProcProfileAction.backendUrl(host, port, "/proc_profile/file?filename=" + encodedFilename);
 
             // Use a longer timeout for proc profile file requests since BE may need to convert
             // pprof files to flame graphs, which can take longer than the default 5 seconds

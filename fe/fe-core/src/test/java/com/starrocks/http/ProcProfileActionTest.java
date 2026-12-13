@@ -14,6 +14,7 @@
 
 package com.starrocks.http;
 
+import com.starrocks.common.Config;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.system.Backend;
 import mockit.Mock;
@@ -21,6 +22,9 @@ import mockit.MockUp;
 import okhttp3.HttpUrl;
 import okhttp3.Request;
 import okhttp3.Response;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpUriRequest;
+import org.apache.http.impl.client.CloseableHttpClient;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -94,5 +98,63 @@ public class ProcProfileActionTest extends StarRocksHttpTestCase {
         Assertions.assertTrue(body.contains("<td>&lt;b&gt;CPU&lt;/b&gt;</td>"), body);
         Assertions.assertTrue(body.contains("<a href=\"/proc_profile/file?node=" + Encode.forUriComponent(nodeId)
                 + "&amp;filename=cpu-profile-%22%3E%3Cimg%20src%3Dx%3E.tar.gz\" target=\"_blank\">View</a>"), body);
+    }
+
+    @Test
+    public void testBackendProfileListFollowsBeHttpsEnabled() throws IOException {
+        Backend backend = GlobalStateMgr.getCurrentState().getNodeMgr().getClusterInfo().getBackend(testBackendId1);
+        boolean original = Config.be_https_enabled;
+        Config.be_https_enabled = true;
+        try {
+            getPage("BE:" + backend.getHost() + ":" + backend.getHttpPort());
+        } finally {
+            Config.be_https_enabled = original;
+        }
+
+        Assertions.assertEquals(
+                List.of("https://" + backend.getHost() + ":" + backend.getHttpPort() + "/api/proc_profile/list"),
+                fetchedUrls);
+    }
+
+    private int getBackendFile(String node, String filename) throws IOException {
+        HttpUrl url = HttpUrl.parse(BASE_URL + "/proc_profile/file").newBuilder()
+                .addQueryParameter("node", node)
+                .addQueryParameter("filename", filename)
+                .build();
+        Request request = new Request.Builder()
+                .get()
+                .addHeader("Authorization", rootAuth)
+                .url(url)
+                .build();
+        try (Response response = networkClient.newCall(request).execute()) {
+            return response.code();
+        }
+    }
+
+    @Test
+    public void testBackendProfileFileFollowsBeHttpsEnabled() throws IOException {
+        List<String> requestedUrls = new ArrayList<>();
+        new MockUp<CloseableHttpClient>() {
+            @Mock
+            public CloseableHttpResponse execute(HttpUriRequest request) throws IOException {
+                requestedUrls.add(request.getURI().toString());
+                throw new IOException("no backend to call in this test");
+            }
+        };
+        Backend backend = GlobalStateMgr.getCurrentState().getNodeMgr().getClusterInfo().getBackend(testBackendId1);
+        String hostPort = backend.getHost() + ":" + backend.getHttpPort();
+        String filename = "cpu-profile-20261213-120000.tar.gz";
+
+        Assertions.assertEquals(500, getBackendFile("BE:" + hostPort, filename));
+        boolean original = Config.be_https_enabled;
+        Config.be_https_enabled = true;
+        try {
+            Assertions.assertEquals(500, getBackendFile("BE:" + hostPort, filename));
+        } finally {
+            Config.be_https_enabled = original;
+        }
+
+        String target = hostPort + "/proc_profile/file?filename=" + filename;
+        Assertions.assertEquals(List.of("http://" + target, "https://" + target), requestedUrls);
     }
 }
