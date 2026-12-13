@@ -46,6 +46,7 @@ import com.starrocks.catalog.Replica;
 import com.starrocks.common.Pair;
 import com.starrocks.common.util.NetUtils;
 import com.starrocks.common.util.TimeUtils;
+import com.starrocks.http.BackendHttpEndpoint;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.analyzer.Authorizer;
@@ -113,9 +114,10 @@ public class ReplicasProcNode implements ProcNodeInterface {
             if (backend != null) {
                 String hostPort = hideIpPort ? "*:0" :
                         NetUtils.getHostPortInAccessibleFormat(backend.getHost(), backend.getHttpPort());
-                metaUrl = String.format("http://" + hostPort + "/api/meta/header/%d", tabletId);
+                String urlPrefix = BackendHttpEndpoint.getScheme() + "://" + hostPort;
+                metaUrl = String.format(urlPrefix + "/api/meta/header/%d", tabletId);
                 compactionUrl = String.format(
-                        "http://" + hostPort + "/api/compaction/show?tablet_id=%d&schema_hash=%d",
+                        urlPrefix + "/api/compaction/show?tablet_id=%d&schema_hash=%d",
                         tabletId,
                         replica.getSchemaHash());
             } else {

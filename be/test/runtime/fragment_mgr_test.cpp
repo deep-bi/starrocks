@@ -49,8 +49,11 @@
 #include "gen_cpp/Types_types.h"
 #include "runtime/exec_env.h"
 #include "runtime/plan_fragment_executor.h"
+#include "service/backend_options.h"
 #include "testutil/assert.h"
+#include "util/defer_op.h"
 #include "util/monotime.h"
+#include "util/network_util.h"
 #include "util/thrift_util.h"
 #include "util/url_coding.h"
 
@@ -135,6 +138,29 @@ protected:
         return slot;
     }
 };
+
+// The load error link: the ErrorURL of Stream Load and the tracking URL that the FE shows for other loads.
+TEST(LoadErrorHttpPathTest, follows_be_http_ssl_enable) {
+    const bool saved_ssl_enable = config::be_http_ssl_enable;
+    const std::string saved_host = BackendOptions::get_localhost();
+    const std::string saved_ip = BackendOptions::get_local_ip();
+    DeferOp restore([&]() {
+        config::be_http_ssl_enable = saved_ssl_enable;
+        BackendOptions::set_localhost(saved_host, saved_ip);
+    });
+    BackendOptions::set_localhost("be1.example.com", "10.0.0.1");
+    const std::string file = "error_log_test";
+
+    EXPECT_EQ("", to_load_error_http_path(""));
+    config::be_http_ssl_enable = false;
+    EXPECT_EQ("http://" + get_host_port(BackendOptions::get_resolved_ip(), config::be_http_port) +
+                      "/api/_load_error_log?file=" + file,
+              to_load_error_http_path(file));
+    config::be_http_ssl_enable = true;
+    EXPECT_EQ("https://be1.example.com:" + std::to_string(config::be_http_port) +
+                      "/api/_load_error_log?file=" + file,
+              to_load_error_http_path(file));
+}
 
 TEST_F(FragmentMgrTest, Normal) {
     FragmentMgr mgr(ExecEnv::GetInstance());

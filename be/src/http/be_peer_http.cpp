@@ -22,6 +22,7 @@
 #include "common/config.h"
 #include "common/logging.h"
 #include "http/http_client.h"
+#include "service/backend_options.h"
 #include "util/network_util.h"
 
 namespace starrocks::be_peer_http {
@@ -46,6 +47,11 @@ const char* scheme() {
 
 std::string url_prefix(const std::string& host, int port) {
     return std::string(scheme()) + "://" + get_host_port(host, port);
+}
+
+std::string self_url_prefix(const std::string& plain_host) {
+    return url_prefix(config::be_http_ssl_enable ? BackendOptions::get_localhost() : plain_host,
+                      config::be_http_port);
 }
 
 Status check_tls_config() {

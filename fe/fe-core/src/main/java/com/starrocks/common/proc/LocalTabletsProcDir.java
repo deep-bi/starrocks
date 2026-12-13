@@ -51,6 +51,7 @@ import com.starrocks.common.util.NetUtils;
 import com.starrocks.common.util.TimeUtils;
 import com.starrocks.common.util.concurrent.lock.LockType;
 import com.starrocks.common.util.concurrent.lock.Locker;
+import com.starrocks.http.BackendHttpEndpoint;
 import com.starrocks.monitor.unit.ByteSizeValue;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.system.Backend;
@@ -145,9 +146,10 @@ public class LocalTabletsProcDir implements ProcDirInterface {
                         if (backend != null) {
                             String hostPort = hideIpPort ? "*:0" :
                                     NetUtils.getHostPortInAccessibleFormat(backend.getHost(), backend.getHttpPort());
-                            metaUrl = String.format("http://" + hostPort + "/api/meta/header/%d", tabletId);
+                            String urlPrefix = BackendHttpEndpoint.getScheme() + "://" + hostPort;
+                            metaUrl = String.format(urlPrefix + "/api/meta/header/%d", tabletId);
                             compactionUrl = String.format(
-                                    "http://" + hostPort + "/api/compaction/show?tablet_id=%d", tabletId);
+                                    urlPrefix + "/api/compaction/show?tablet_id=%d", tabletId);
                             diskRootPath = backend.getDiskRootPath(replica.getPathHash());
                         } else {
                             metaUrl = "N/A";

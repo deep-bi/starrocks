@@ -18,6 +18,7 @@
 #include "service/backend_options.h"
 
 #include <algorithm>
+#include <mutex>
 #include <ostream>
 
 #include "common/config.h"
@@ -38,6 +39,8 @@ std::vector<CIDR> BackendOptions::_s_priority_cidrs;
 TBackend BackendOptions::_backend;
 bool BackendOptions::_bind_ipv6 = false;
 const char* _service_bind_address = "0.0.0.0";
+// The heartbeat can change _s_localhost and _s_local_ip after init() while other threads read them.
+static std::mutex s_localhost_mutex;
 
 bool BackendOptions::_is_cn = false;
 
@@ -139,10 +142,12 @@ bool BackendOptions::init(bool is_cn) {
 }
 
 std::string BackendOptions::get_localhost() {
+    std::lock_guard<std::mutex> l(s_localhost_mutex);
     return _s_localhost;
 }
 
 std::string BackendOptions::get_local_ip() {
+    std::lock_guard<std::mutex> l(s_localhost_mutex);
     return _s_local_ip;
 }
 
@@ -166,6 +171,7 @@ const char* BackendOptions::get_service_bind_address_without_bracket() {
 }
 
 TBackend BackendOptions::get_localBackend() {
+    std::lock_guard<std::mutex> l(s_localhost_mutex);
     _backend.__set_host(_s_localhost);
     _backend.__set_be_port(config::be_port);
     _backend.__set_http_port(config::be_http_port);
@@ -173,11 +179,13 @@ TBackend BackendOptions::get_localBackend() {
 }
 
 void BackendOptions::set_localhost(const std::string& host) {
+    std::lock_guard<std::mutex> l(s_localhost_mutex);
     _s_localhost = host;
     _s_local_ip = host;
 }
 
 void BackendOptions::set_localhost(const std::string& host, const std::string& ip) {
+    std::lock_guard<std::mutex> l(s_localhost_mutex);
     _s_localhost = host;
     _s_local_ip = ip;
 }

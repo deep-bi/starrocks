@@ -21,6 +21,7 @@
 
 #include "agent/master_info.h"
 #include "common/config.h"
+#include "http/be_peer_http.h"
 #include "runtime/client_cache.h"
 #include "runtime/exec_env.h"
 #include "service/backend_options.h"
@@ -37,14 +38,14 @@ std::string to_load_error_http_path(const std::string& file_name) {
     std::string resolved_ip = BackendOptions::get_resolved_ip();
 
     std::stringstream url;
-    url << "http://" << get_host_port(resolved_ip, config::be_http_port) << "/api/_load_error_log?"
+    url << be_peer_http::self_url_prefix(resolved_ip) << "/api/_load_error_log?"
         << "file=" << file_name;
     return url.str();
 }
 
 std::string to_http_path(const std::string& token, const std::string& file_name) {
     std::stringstream url;
-    url << "http://" << get_host_port(BackendOptions::get_localhost(), config::be_http_port) << "/api/_download_load?"
+    url << be_peer_http::self_url_prefix(BackendOptions::get_localhost()) << "/api/_download_load?"
         << "token=" << token << "&file=" << file_name;
     return url.str();
 }
