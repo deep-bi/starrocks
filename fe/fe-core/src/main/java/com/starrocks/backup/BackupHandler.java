@@ -654,6 +654,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
                                 + stmt.getSnapshotName() + "' does not match the timestamp filter");
                     }
                 }
+                checkSnapshotsNotInUse(repository, Lists.newArrayList(stmt.getSnapshotName()));
                 status = repository.deleteSnapshot(stmt.getSnapshotName());
                 if (!status.ok()) {
                     ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
@@ -663,6 +664,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             } else if (!stmt.getSnapshotNames().isEmpty()) {
                 // Drop multiple snapshots specified in IN clause
                 checkSnapshotsExist(repository, stmt.getSnapshotNames());
+                checkSnapshotsNotInUse(repository, stmt.getSnapshotNames());
                 dropSnapshots(repository, stmt.getSnapshotNames());
             } else if (minTimestamp != null || maxTimestamp != null) {
                 // Drop snapshots based on timestamp filter
@@ -672,6 +674,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
                             "Failed to drop snapshots with timestamp filter: "
                                     + "No snapshots found matching the timestamp criteria");
                 }
+                checkSnapshotsNotInUse(repository, matched);
                 dropSnapshots(repository, matched);
             } else {
                 ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
@@ -716,6 +719,16 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
                     "Failed to drop snapshots with timestamp filter: " + status.getErrMsg());
         }
         return matched;
+    }
+
+    // A snapshot that an unfinished backup or restore job of this repository uses is not dropped
+    private void checkSnapshotsNotInUse(Repository repository, List<String> snapshotNames) throws DdlException {
+        for (AbstractJob job : dbIdToBackupOrRestoreJob.values()) {
+            if (!job.isDone() && job.getRepoId() == repository.getId() && snapshotNames.contains(job.getLabel())) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + job.getLabel()
+                        + "' is used by a running backup or restore job. Can not drop it");
+            }
+        }
     }
 
     // Every named snapshot must be listed in the repository, otherwise nothing is dropped
