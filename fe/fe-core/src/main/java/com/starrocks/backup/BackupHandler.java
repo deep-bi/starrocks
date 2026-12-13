@@ -639,10 +639,21 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
         tryLock();
         try {
             Status status;
+            String minTimestamp = Strings.emptyToNull(stmt.getMinTimestamp());
+            String maxTimestamp = Strings.emptyToNull(stmt.getMaxTimestamp());
 
             if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
                 // Drop specific snapshot
                 checkSnapshotsExist(repository, Lists.newArrayList(stmt.getSnapshotName()));
+                if (minTimestamp != null || maxTimestamp != null) {
+                    // SNAPSHOT = 'x' AND TIMESTAMP ...: x is dropped only if its timestamp matches
+                    List<String> matched = findSnapshotsByTimestamp(repository,
+                            Lists.newArrayList(stmt.getSnapshotName()), minTimestamp, maxTimestamp);
+                    if (matched.isEmpty()) {
+                        ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '"
+                                + stmt.getSnapshotName() + "' does not match the timestamp filter");
+                    }
+                }
                 status = repository.deleteSnapshot(stmt.getSnapshotName());
                 if (!status.ok()) {
                     ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
@@ -652,34 +663,16 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             } else if (!stmt.getSnapshotNames().isEmpty()) {
                 // Drop multiple snapshots specified in IN clause
                 checkSnapshotsExist(repository, stmt.getSnapshotNames());
-                int successCount = 0;
-                int failCount = 0;
-                for (String snapshotName : stmt.getSnapshotNames()) {
-                    status = repository.deleteSnapshot(snapshotName);
-                    if (status.ok()) {
-                        successCount++;
-                    } else {
-                        failCount++;
-                        LOG.warn("Failed to drop snapshot '{}' from repository '{}': {}",
-                                snapshotName, repoName, status.getErrMsg());
-                    }
-                }
-                LOG.info("Dropped {} snapshots successfully, {} failed from repository '{}'",
-                        successCount, failCount, repoName);
-
-                if (failCount > 0) {
-                    ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                            "Failed to drop " + failCount + " out of " + (successCount + failCount) + " snapshots");
-                }
-            } else if (!Strings.isNullOrEmpty(stmt.getTimestamp()) && !Strings.isNullOrEmpty(stmt.getTimestampOperator())) {
+                dropSnapshots(repository, stmt.getSnapshotNames());
+            } else if (minTimestamp != null || maxTimestamp != null) {
                 // Drop snapshots based on timestamp filter
-                status = repository.deleteSnapshotsByTimestamp(stmt.getTimestampOperator(), stmt.getTimestamp());
-                if (!status.ok()) {
+                List<String> matched = findSnapshotsByTimestamp(repository, null, minTimestamp, maxTimestamp);
+                if (matched.isEmpty()) {
                     ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                            "Failed to drop snapshots with timestamp filter: " + status.getErrMsg());
+                            "Failed to drop snapshots with timestamp filter: "
+                                    + "No snapshots found matching the timestamp criteria");
                 }
-                LOG.info("Successfully dropped snapshots with timestamp {} {} from repository '{}'",
-                        stmt.getTimestampOperator(), stmt.getTimestamp(), repoName);
+                dropSnapshots(repository, matched);
             } else {
                 ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
                         "Must specify snapshot name or timestamp filter for DROP SNAPSHOT");
@@ -687,6 +680,42 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
         } finally {
             seqlock.unlock();
         }
+    }
+
+    // Drop each snapshot; a failure does not stop the others
+    private void dropSnapshots(Repository repository, List<String> snapshotNames) throws DdlException {
+        int successCount = 0;
+        int failCount = 0;
+        for (String snapshotName : snapshotNames) {
+            Status status = repository.deleteSnapshot(snapshotName);
+            if (status.ok()) {
+                successCount++;
+            } else {
+                failCount++;
+                LOG.warn("Failed to drop snapshot '{}' from repository '{}': {}",
+                        snapshotName, repository.getName(), status.getErrMsg());
+            }
+        }
+        LOG.info("Dropped {} snapshots successfully, {} failed from repository '{}'",
+                successCount, failCount, repository.getName());
+
+        if (failCount > 0) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Failed to drop " + failCount + " out of " + (successCount + failCount) + " snapshots");
+        }
+    }
+
+    // The given snapshots, or all snapshots of the repository when snapshotNames is null, that have a backup
+    // timestamp within the bounds; a null bound is open
+    private List<String> findSnapshotsByTimestamp(Repository repository, List<String> snapshotNames,
+                                                  String minTimestamp, String maxTimestamp) throws DdlException {
+        List<String> matched = Lists.newArrayList();
+        Status status = repository.findSnapshotsByTimestamp(snapshotNames, minTimestamp, maxTimestamp, matched);
+        if (!status.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Failed to drop snapshots with timestamp filter: " + status.getErrMsg());
+        }
+        return matched;
     }
 
     // Every named snapshot must be listed in the repository, otherwise nothing is dropped

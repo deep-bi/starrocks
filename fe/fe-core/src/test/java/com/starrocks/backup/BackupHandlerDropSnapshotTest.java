@@ -42,6 +42,7 @@ public class BackupHandlerDropSnapshotTest {
     private final Set<String> failingSnapshots = new HashSet<>();
     private final List<String> deletedSnapshots = new ArrayList<>();
     private final List<String> timestampCalls = new ArrayList<>();
+    private final List<String> timestampMatches = new ArrayList<>();
     private final List<String> listedSnapshots = new ArrayList<>(List.of("snapshot1", "snapshot2", "snapshot3"));
     private Status listStatus = Status.OK;
     private Status timestampStatus = Status.OK;
@@ -76,8 +77,14 @@ public class BackupHandlerDropSnapshotTest {
             }
 
             @Mock
-            public Status deleteSnapshotsByTimestamp(String operator, String timestamp) {
-                timestampCalls.add(operator + " " + timestamp);
+            public Status findSnapshotsByTimestamp(List<String> snapshotNames, String minTimestamp,
+                                                   String maxTimestamp, List<String> matched) {
+                timestampCalls.add(snapshotNames + " " + minTimestamp + " " + maxTimestamp);
+                for (String snapshotName : timestampMatches) {
+                    if (snapshotNames == null || snapshotNames.contains(snapshotName)) {
+                        matched.add(snapshotName);
+                    }
+                }
                 return timestampStatus;
             }
         };
@@ -213,14 +220,72 @@ public class BackupHandlerDropSnapshotTest {
 
     @Test
     public void testDropSnapshotByTimestampSuccess() throws Exception {
+        timestampMatches.addAll(List.of("snapshot1", "snapshot2"));
         DropSnapshotStmt stmt = stmt(REPO);
         stmt.setTimestampOperator("<=");
         stmt.setTimestamp("2024-01-01-12-00-00");
 
         handler.dropSnapshot(stmt);
 
-        Assertions.assertEquals(List.of("<= 2024-01-01-12-00-00"), timestampCalls);
+        Assertions.assertEquals(List.of("null null 2024-01-01-12-00-00"), timestampCalls);
+        Assertions.assertEquals(List.of("snapshot1", "snapshot2"), deletedSnapshots);
+    }
+
+    @Test
+    public void testDropSnapshotByTimestampNoMatch() throws Exception {
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setTimestampOperator(">=");
+        stmt.setTimestamp("2030-01-01-00-00-00");
+
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("No snapshots found matching the timestamp criteria"),
+                e.getMessage());
         Assertions.assertTrue(deletedSnapshots.isEmpty());
+        Assertions.assertFalse(isSeqLockHeld());
+    }
+
+    @Test
+    public void testDropSnapshotByTimestampRange() throws Exception {
+        // TIMESTAMP >= a AND TIMESTAMP <= b: both bounds reach the repository
+        timestampMatches.add("snapshot2");
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setTimestampOperator(">=");
+        stmt.setTimestamp("2024-01-01-00-00-00");
+        stmt.setTimestampUpperBound("2024-06-30-23-59-59");
+
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("null 2024-01-01-00-00-00 2024-06-30-23-59-59"), timestampCalls);
+        Assertions.assertEquals(List.of("snapshot2"), deletedSnapshots);
+    }
+
+    @Test
+    public void testDropSnapshotNameAndTimestampMatch() throws Exception {
+        timestampMatches.add("snapshot1");
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("snapshot1");
+        stmt.setTimestampOperator("<=");
+        stmt.setTimestamp("2024-01-01-12-00-00");
+
+        handler.dropSnapshot(stmt);
+
+        Assertions.assertEquals(List.of("[snapshot1] null 2024-01-01-12-00-00"), timestampCalls);
+        Assertions.assertEquals(List.of("snapshot1"), deletedSnapshots);
+    }
+
+    @Test
+    public void testDropSnapshotNameAndTimestampNoMatch() throws Exception {
+        // SNAPSHOT = 'x' AND TIMESTAMP <= t drops nothing when x is newer than t
+        DropSnapshotStmt stmt = stmt(REPO);
+        stmt.setSnapshotName("snapshot1");
+        stmt.setTimestampOperator("<=");
+        stmt.setTimestamp("2024-01-01-12-00-00");
+
+        DdlException e = Assertions.assertThrows(DdlException.class, () -> handler.dropSnapshot(stmt));
+        Assertions.assertTrue(e.getMessage().contains("Snapshot 'snapshot1' does not match the timestamp filter"),
+                e.getMessage());
+        Assertions.assertTrue(deletedSnapshots.isEmpty());
+        Assertions.assertFalse(isSeqLockHeld());
     }
 
     @Test

@@ -82,6 +82,10 @@ public class DropSnapshotAnalyzer {
                         }
                     } else if (where instanceof InPredicate) {
                         InPredicate inPredicate = (InPredicate) where;
+                        if (inPredicate.isNotIn()) {
+                            ErrorReport.reportSemanticException(ErrorCode.ERR_COMMON_ERROR,
+                                    "DROP SNAPSHOT does not support NOT IN");
+                        }
                         if (!(inPredicate.getChild(0) instanceof SlotRef)) {
                             ok = false;
                             break CHECK;
@@ -143,15 +147,17 @@ public class DropSnapshotAnalyzer {
                     return false;
                 }
                 String snapshotName = stringLiteral.getStringValue();
-                if (Strings.isNullOrEmpty(snapshotName)) {
+                // SNAPSHOT = 'a' AND SNAPSHOT = 'b' matches no snapshot
+                if (Strings.isNullOrEmpty(snapshotName) || dropSnapshotStmt.getSnapshotName() != null) {
                     return false;
                 }
                 dropSnapshotStmt.setSnapshotName(snapshotName);
             } else if (slotRef.getColumnName().equalsIgnoreCase("timestamp")) {
+                String operator;
                 if (binaryPredicate.getOp() == BinaryType.LE) {
-                    dropSnapshotStmt.setTimestampOperator("<=");
+                    operator = "<=";
                 } else if (binaryPredicate.getOp() == BinaryType.GE) {
-                    dropSnapshotStmt.setTimestampOperator(">=");
+                    operator = ">=";
                 } else {
                     return false;
                 }
@@ -159,7 +165,20 @@ public class DropSnapshotAnalyzer {
                 if (Strings.isNullOrEmpty(timestamp)) {
                     return false;
                 }
-                dropSnapshotStmt.setTimestamp(timestamp);
+                String firstOperator = dropSnapshotStmt.getTimestampOperator();
+                if (firstOperator == null) {
+                    dropSnapshotStmt.setTimestampOperator(operator);
+                    dropSnapshotStmt.setTimestamp(timestamp);
+                } else if (firstOperator.equals(operator)) {
+                    // the same bound twice
+                    return false;
+                } else {
+                    // TIMESTAMP >= 'a' AND TIMESTAMP <= 'b', in either order: the snapshots between a and b
+                    String first = dropSnapshotStmt.getTimestamp();
+                    dropSnapshotStmt.setTimestampOperator(">=");
+                    dropSnapshotStmt.setTimestamp(operator.equals(">=") ? timestamp : first);
+                    dropSnapshotStmt.setTimestampUpperBound(operator.equals("<=") ? timestamp : first);
+                }
             } else {
                 return false;
             }

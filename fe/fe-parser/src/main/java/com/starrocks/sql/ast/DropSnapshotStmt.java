@@ -26,6 +26,8 @@ public class DropSnapshotStmt extends DdlStmt {
     private String snapshotName;
     private String timestampOperator; // "<=", ">="
     private String timestamp;
+    // TIMESTAMP >= 'a' AND TIMESTAMP <= 'b' is kept as ">=", 'a' and this 'b'
+    private String timestampUpperBound;
     private List<String> snapshotNames;
 
     public DropSnapshotStmt(String repoName, Expr where) {
@@ -69,6 +71,24 @@ public class DropSnapshotStmt extends DdlStmt {
 
     public void setTimestamp(String timestamp) {
         this.timestamp = timestamp;
+    }
+
+    public String getTimestampUpperBound() {
+        return timestampUpperBound;
+    }
+
+    public void setTimestampUpperBound(String timestampUpperBound) {
+        this.timestampUpperBound = timestampUpperBound;
+    }
+
+    // The lowest backup timestamp to drop (TIMESTAMP >= value), or null
+    public String getMinTimestamp() {
+        return ">=".equals(timestampOperator) ? timestamp : null;
+    }
+
+    // The highest backup timestamp to drop (TIMESTAMP <= value), or null
+    public String getMaxTimestamp() {
+        return "<=".equals(timestampOperator) ? timestamp : timestampUpperBound;
     }
 
     public List<String> getSnapshotNames() {
