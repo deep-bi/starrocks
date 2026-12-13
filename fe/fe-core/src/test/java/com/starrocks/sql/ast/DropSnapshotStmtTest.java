@@ -238,6 +238,25 @@ public class DropSnapshotStmtTest {
     }
 
     @Test
+    public void testTimestampBounds() {
+        DropSnapshotStmt stmt = new DropSnapshotStmt("test_repo", null);
+        Assertions.assertNull(stmt.getMinTimestamp());
+        Assertions.assertNull(stmt.getMaxTimestamp());
+
+        stmt.setTimestampOperator("<=");
+        stmt.setTimestamp("2024-01-01-12-00-00");
+        Assertions.assertNull(stmt.getMinTimestamp());
+        Assertions.assertEquals("2024-01-01-12-00-00", stmt.getMaxTimestamp());
+
+        // a range keeps ">=" and its lower bound, and the upper bound beside them
+        stmt.setTimestampOperator(">=");
+        stmt.setTimestamp("2024-01-01-00-00-00");
+        stmt.setTimestampUpperBound("2024-06-30-23-59-59");
+        Assertions.assertEquals("2024-01-01-00-00-00", stmt.getMinTimestamp());
+        Assertions.assertEquals("2024-06-30-23-59-59", stmt.getMaxTimestamp());
+    }
+
+    @Test
     public void testClearAndReset() {
         DropSnapshotStmt stmt = new DropSnapshotStmt("test_repo", null);
         

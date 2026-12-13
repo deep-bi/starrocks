@@ -381,94 +381,49 @@ public class Repository implements Writable, GsonPostProcessable {
         return Status.OK;
     }
 
-    // Delete snapshots based on timestamp filter
-    public Status deleteSnapshotsByTimestamp(String operator, String timestamp) {
-        if (Strings.isNullOrEmpty(operator) || Strings.isNullOrEmpty(timestamp)) {
-            return new Status(ErrCode.COMMON_ERROR, "Operator and timestamp cannot be empty");
+    // Find the snapshots with a backup timestamp within [minTimestamp, maxTimestamp]; a null bound is open.
+    // Only the given snapshots are checked, or all snapshots of the repository when snapshotNames is null.
+    public Status findSnapshotsByTimestamp(List<String> snapshotNames, String minTimestamp, String maxTimestamp,
+                                           List<String> matched) {
+        if (minTimestamp == null && maxTimestamp == null) {
+            return new Status(ErrCode.COMMON_ERROR, "Timestamp filter cannot be empty");
         }
 
-        if (!operator.equals("<=") && !operator.equals(">=")) {
-            return new Status(ErrCode.COMMON_ERROR, "Invalid operator: " + operator + ". Only <= and >= are supported");
-        }
-
-        LOG.info("Deleting snapshots with timestamp {} {}", operator, timestamp);
-
-        // First, list all snapshots
-        List<String> allSnapshots = Lists.newArrayList();
-        Status st = listSnapshots(allSnapshots);
-        if (!st.ok()) {
-            return new Status(ErrCode.COMMON_ERROR, "Failed to list snapshots: " + st.getErrMsg());
-        }
-
-        int deletedCount = 0;
-        int failedCount = 0;
-
-        // For each snapshot, check its timestamp and delete if it matches the criteria
-        for (String snapshotName : allSnapshots) {
-            try {
-                // Get snapshot info to extract timestamp
-                List<String> snapshotInfo = getSnapshotInfo(snapshotName, null);
-                if (snapshotInfo.size() < 3 || snapshotInfo.get(2).equals("ERROR: no snapshot")) {
-                    LOG.warn("Skipping snapshot '{}' due to missing or invalid info", snapshotName);
-                    continue;
-                }
-
-                String snapshotTimestamps = snapshotInfo.get(1); // This contains all timestamps for the snapshot
-                if (Strings.isNullOrEmpty(snapshotTimestamps) || snapshotTimestamps.equals(FeConstants.NULL_STRING)) {
-                    LOG.warn("Skipping snapshot '{}' due to missing timestamp info", snapshotName);
-                    continue;
-                }
-
-                // Parse timestamps (could be multiple, separated by newlines)
-                String[] timestamps = snapshotTimestamps.split("\n");
-                boolean shouldDelete = false;
-
-                for (String ts : timestamps) {
-                    if (ts.startsWith("Invalid:")) {
-                        continue;
-                    }
-
-                    // Compare timestamp
-                    if (operator.equals("<=")) {
-                        if (ts.compareTo(timestamp) <= 0) {
-                            shouldDelete = true;
-                            break;
-                        }
-                    } else if (operator.equals(">=")) {
-                        if (ts.compareTo(timestamp) >= 0) {
-                            shouldDelete = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (shouldDelete) {
-                    Status deleteStatus = deleteSnapshot(snapshotName);
-                    if (deleteStatus.ok()) {
-                        deletedCount++;
-                        LOG.info("Deleted snapshot '{}' based on timestamp filter", snapshotName);
-                    } else {
-                        failedCount++;
-                        LOG.error("Failed to delete snapshot '{}': {}", snapshotName, deleteStatus.getErrMsg());
-                    }
-                }
-            } catch (Exception e) {
-                failedCount++;
-                LOG.error("Error processing snapshot '{}': {}", snapshotName, e.getMessage());
+        List<String> candidates = snapshotNames;
+        if (candidates == null) {
+            candidates = Lists.newArrayList();
+            Status st = listSnapshots(candidates);
+            if (!st.ok()) {
+                return new Status(ErrCode.COMMON_ERROR, "Failed to list snapshots: " + st.getErrMsg());
             }
         }
 
-        LOG.info("Timestamp-based deletion completed. Deleted: {}, Failed: {}", deletedCount, failedCount);
+        for (String snapshotName : candidates) {
+            // Get snapshot info to extract timestamp
+            List<String> snapshotInfo = getSnapshotInfo(snapshotName, null);
+            if (snapshotInfo.size() < 3 || snapshotInfo.get(2).equals("ERROR: no snapshot")) {
+                LOG.warn("Skipping snapshot '{}' due to missing or invalid info", snapshotName);
+                continue;
+            }
 
-        if (failedCount > 0) {
-            return new Status(ErrCode.COMMON_ERROR,
-                            "Deleted " + deletedCount + " snapshots, but " + failedCount + " deletions failed");
+            String snapshotTimestamps = snapshotInfo.get(1); // This contains all timestamps for the snapshot
+            if (Strings.isNullOrEmpty(snapshotTimestamps) || snapshotTimestamps.equals(FeConstants.NULL_STRING)) {
+                LOG.warn("Skipping snapshot '{}' due to missing timestamp info", snapshotName);
+                continue;
+            }
+
+            // Parse timestamps (could be multiple, separated by newlines); one within the bounds is enough
+            for (String ts : snapshotTimestamps.split("\n")) {
+                if (ts.startsWith("Invalid:")) {
+                    continue;
+                }
+                if ((minTimestamp == null || ts.compareTo(minTimestamp) >= 0)
+                        && (maxTimestamp == null || ts.compareTo(maxTimestamp) <= 0)) {
+                    matched.add(snapshotName);
+                    break;
+                }
+            }
         }
-
-        if (deletedCount == 0) {
-            return new Status(ErrCode.COMMON_ERROR, "No snapshots found matching the timestamp criteria");
-        }
-
         return Status.OK;
     }
 
