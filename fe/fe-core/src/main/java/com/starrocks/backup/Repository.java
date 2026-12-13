@@ -326,6 +326,10 @@ public class Repository implements Writable, GsonPostProcessable {
         if (Strings.isNullOrEmpty(snapshotName)) {
             return new Status(ErrCode.COMMON_ERROR, "Snapshot name cannot be empty");
         }
+        // A snapshot is one directory of the repository
+        if (snapshotName.contains(PATH_DELIMITER)) {
+            return new Status(ErrCode.COMMON_ERROR, "Invalid snapshot name: " + snapshotName);
+        }
 
         String snapshotPath = Joiner.on(PATH_DELIMITER).join(location, joinPrefix(prefixRepo, name),
                                                             joinPrefix(PREFIX_SNAPSHOT_DIR, snapshotName));

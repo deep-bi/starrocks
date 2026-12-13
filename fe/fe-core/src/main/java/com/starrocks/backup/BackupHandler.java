@@ -642,6 +642,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
             if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
                 // Drop specific snapshot
+                checkSnapshotsExist(repository, Lists.newArrayList(stmt.getSnapshotName()));
                 status = repository.deleteSnapshot(stmt.getSnapshotName());
                 if (!status.ok()) {
                     ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
@@ -650,6 +651,7 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
                 LOG.info("Successfully dropped snapshot '{}' from repository '{}'", stmt.getSnapshotName(), repoName);
             } else if (!stmt.getSnapshotNames().isEmpty()) {
                 // Drop multiple snapshots specified in IN clause
+                checkSnapshotsExist(repository, stmt.getSnapshotNames());
                 int successCount = 0;
                 int failCount = 0;
                 for (String snapshotName : stmt.getSnapshotNames()) {
@@ -684,6 +686,22 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             }
         } finally {
             seqlock.unlock();
+        }
+    }
+
+    // Every named snapshot must be listed in the repository, otherwise nothing is dropped
+    private void checkSnapshotsExist(Repository repository, List<String> snapshotNames) throws DdlException {
+        List<String> listed = Lists.newArrayList();
+        Status status = repository.listSnapshots(listed);
+        if (!status.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Failed to list snapshots in repository "
+                    + repository.getName() + ": " + status.getErrMsg());
+        }
+        for (String snapshotName : snapshotNames) {
+            if (!listed.contains(snapshotName)) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + snapshotName
+                        + "' does not exist in repository " + repository.getName());
+            }
         }
     }
 
