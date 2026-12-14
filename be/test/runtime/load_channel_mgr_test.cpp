@@ -297,15 +297,15 @@ TEST_F(LoadChannelMgrTest, async_open_keeps_admission_across_cutoff) {
     });
 
     _load_channel_mgr->open(&cntl, request, &result, &closure);
-    ASSERT_TRUE(Awaitility().timeout(60000).until([&] { return phase.load() == 1; }));
+    ASSERT_TRUE(Awaitility().timeout(60 * 1000 * 1000).until([&] { return phase.load() == 1; }));
     ASSERT_EQ(1, shutdown_work_inflight());
     ASSERT_TRUE(set_process_exit());
     phase.store(2);
-    ASSERT_TRUE(Awaitility().timeout(60000).until([&] { return closure.has_run(); }));
+    ASSERT_TRUE(Awaitility().timeout(60 * 1000 * 1000).until([&] { return closure.has_run(); }));
     ASSERT_EQ(TStatusCode::OK, result.status().status_code());
     ASSERT_TRUE(_load_channel_mgr->TEST_get_load_channel(UniqueId(load_id)) != nullptr);
     // The count is released in ~ChannelOpenTask, after run() returns on the pool thread.
-    ASSERT_TRUE(Awaitility().timeout(60000).until([&] { return shutdown_work_inflight() == 0; }));
+    ASSERT_TRUE(Awaitility().timeout(60 * 1000 * 1000).until([&] { return shutdown_work_inflight() == 0; }));
 }
 
 TEST_F(LoadChannelMgrTest, async_open_success_after_shutdown_cutoff) {
@@ -324,8 +324,9 @@ TEST_F(LoadChannelMgrTest, async_open_success_after_shutdown_cutoff) {
     ASSERT_TRUE(should_accept_load_channel_open());
 
     _load_channel_mgr->open(&cntl, request, &result, &closure);
-    ASSERT_TRUE(Awaitility().timeout(60000).until(
-            [&] { return _load_channel_mgr->async_rpc_pool()->total_executed_tasks() == 1; }));
+    ASSERT_TRUE(Awaitility().timeout(60 * 1000 * 1000).until([&] {
+        return _load_channel_mgr->async_rpc_pool()->total_executed_tasks() == 1;
+    }));
     ASSERT_TRUE(closure.has_run());
     ASSERT_EQ(TStatusCode::OK, result.status().status_code());
     ASSERT_TRUE(_load_channel_mgr->TEST_get_load_channel(UniqueId(load_id)) != nullptr);
@@ -377,8 +378,9 @@ TEST_F(LoadChannelMgrTest, async_open_rejected_when_force_reject) {
     ASSERT_FALSE(should_accept_load_channel_open());
 
     _load_channel_mgr->open(&cntl, request, &result, &closure);
-    ASSERT_TRUE(Awaitility().timeout(60000).until(
-            [&] { return _load_channel_mgr->async_rpc_pool()->total_executed_tasks() == 1; }));
+    ASSERT_TRUE(Awaitility().timeout(60 * 1000 * 1000).until([&] {
+        return _load_channel_mgr->async_rpc_pool()->total_executed_tasks() == 1;
+    }));
     ASSERT_TRUE(closure.has_run());
     ASSERT_EQ(TStatusCode::ABORTED, result.status().status_code());
     ASSERT_TRUE(_load_channel_mgr->TEST_get_load_channel(UniqueId(load_id)) == nullptr);

@@ -135,10 +135,10 @@ TEST_F(RoutineLoadTaskExecutorAdmissionTest, submit_holds_inflight_until_finish)
     });
 
     ASSERT_OK(_executor->submit_task(make_task()));
-    ASSERT_TRUE(Awaitility().timeout(60000).until([&] { return phase.load() == 1; }));
+    ASSERT_TRUE(Awaitility().timeout(60 * 1000 * 1000).until([&] { return phase.load() == 1; }));
     ASSERT_EQ(1, shutdown_work_inflight());
     phase.store(2);
-    ASSERT_TRUE(Awaitility().timeout(60000).until([&] { return shutdown_work_inflight() == 0; }));
+    ASSERT_TRUE(Awaitility().timeout(60 * 1000 * 1000).until([&] { return shutdown_work_inflight() == 0; }));
 }
 
 } // namespace starrocks
