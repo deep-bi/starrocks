@@ -153,6 +153,33 @@ public class AnalyzeDropSnapshotTest {
         // Test combined with snapshot name
         analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'test_backup' AND TIMESTAMP <= '2018-05-05-15-34-26';");
         analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'test_backup' AND TIMESTAMP >= '2018-05-05-15-34-26';");
+
+        // with the milliseconds, as SHOW SNAPSHOT shows a backup timestamp
+        analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP <= '2024-12-09-10-25-58-842';");
+        analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP >= '2024-02-29-00-00-00-000'"
+                + " AND TIMESTAMP <= '2024-12-09-10-25-58';");
+
+        // in the digits of the locale that a 3.5 or 4.0 FE named its job info files in; the statement keeps the value
+        String arEg = "\u0662\u0660\u0662\u0664-\u0660\u0666-\u0660\u0661-" // 2024-06-01-
+                + "\u0661\u0660-\u0662\u0665-\u0665\u0668-\u0668\u0664\u0662"; // 10-25-58-842
+        DropSnapshotStmt stmt = (DropSnapshotStmt) analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP <= '" + arEg + "';");
+        Assertions.assertEquals(arEg, stmt.getMaxTimestamp());
+    }
+
+    @Test
+    public void testDropSnapshotRejectsInvalidTimestamps() {
+        String valid = "2024-01-01-00-00-00";
+        for (String ts : List.of("yesterday", "2024-1-5", "2024-01-05 12:00:00", "2024-02-30-00-00-00",
+                "2024-06-01-00-00-00-5", "-2024-06-01-00-00-00",
+                "\u0662\u0660\u0662\u0664-\u0660\u0662-\u0663\u0660-\u0660\u0660-\u0660\u0660-\u0660\u0660")) { // 2024-02-30
+            for (String where : List.of("TIMESTAMP <= '" + ts + "'", "TIMESTAMP >= '" + ts + "'",
+                    "SNAPSHOT = 'backup1' AND TIMESTAMP <= '" + ts + "'",
+                    "TIMESTAMP >= '" + ts + "' AND SNAPSHOT = 'backup1'",
+                    "TIMESTAMP >= '" + valid + "' AND TIMESTAMP <= '" + ts + "'",
+                    "TIMESTAMP <= '" + ts + "' AND TIMESTAMP >= '" + valid + "'")) {
+                analyzeFail("DROP SNAPSHOT ON `repo` WHERE " + where + ";", "Invalid backup timestamp '" + ts + "'");
+            }
+        }
     }
 
     @Test
