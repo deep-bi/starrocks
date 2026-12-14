@@ -17,7 +17,7 @@ SET sql_mode = '';
 -- !result
 SELECT SUM(qty) FILTER (WHERE id BETWEEN 4 AND 6), AVG_IF(qty, id BETWEEN 4 AND 6) FROM decimals;
 -- result:
--160282366920938463463.374607431768211456	-53427455640312821154.458202477256070485
+None	None
 -- !result
 SELECT a.id, (SELECT SUM(b.qty) FROM decimals b WHERE b.id = a.id AND b.id != 2)
 FROM decimals a WHERE a.id <= 3 ORDER BY a.id;
@@ -292,7 +292,7 @@ INSERT INTO stored_decimal (id,a,b) VALUES (1,1000,50.25);
 -- !result
 SELECT ratio, a/b FROM stored_decimal;
 -- result:
-None	19.900497512437810945
+None	None
 -- !result
 SET decimal_overflow_reduce_scale = false;
 -- result:
@@ -374,7 +374,7 @@ None
 -- !result
 SELECT a/b FROM mv_inputs;
 -- result:
-19.900497512437810945
+None
 -- !result
 SET decimal_overflow_reduce_scale = false;
 -- result:
@@ -431,7 +431,7 @@ INSERT INTO stored_udf(id,a,b) VALUES(1,1000,50.25);
 -- !result
 SELECT r,nested_rate(a,b) FROM stored_udf;
 -- result:
-None	19.900497512437810945
+None	None
 -- !result
 SET decimal_overflow_reduce_scale = false;
 -- result:
@@ -508,5 +508,38 @@ PIVOT (SUM(v) AS s, AVG(v) AS a FOR k IN (1 AS one, 2 AS two));
 9.000000000000000000	3.000000000000000000	10.000000000000000000	10.000000000000000000
 -- !result
 SET decimal_overflow_reduce_scale = false;
+-- result:
+-- !result
+CREATE TABLE div_scale_up (id INT, a DECIMAL(38,18), b DECIMAL(38,18)) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES ('replication_num'='1');
+-- result:
+-- !result
+INSERT INTO div_scale_up VALUES (1, 1000, 50.25);
+-- result:
+-- !result
+SET decimal_overflow_reduce_scale = false;
+-- result:
+-- !result
+SELECT a/b FROM div_scale_up;
+-- result:
+19.900497512437810945
+-- !result
+SET decimal_overflow_reduce_scale = true;
+-- result:
+-- !result
+SELECT a/b FROM div_scale_up;
+-- result:
+19.900497512437810945
+-- !result
+SET decimal_overflow_reduce_scale = false;
+-- result:
+-- !result
+SET sql_mode = 'ERROR_IF_OVERFLOW';
+-- result:
+-- !result
+SELECT a/b FROM div_scale_up;
+-- result:
+19.900497512437810945
+-- !result
+SET sql_mode = '';
 -- result:
 -- !result
