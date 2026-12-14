@@ -426,18 +426,66 @@ static inline std::tuple<int, int, int> compute_decimal_result_type(int lhs_scal
     return {precision, scale, adjust_scale};
 }
 
+// The integer type twice as wide as the underlying type of a decimal. decimal256 has none.
 template <typename T>
-T decimal_div_integer(const T& dividend, const T& adjusted_r, int dividend_scale) {
+struct WiderDecimalTypeTrait {};
+template <>
+struct WiderDecimalTypeTrait<int32_t> {
+    using type = int128_t;
+};
+template <>
+struct WiderDecimalTypeTrait<int64_t> {
+    using type = int128_t;
+};
+template <>
+struct WiderDecimalTypeTrait<int128_t> {
+    using type = int256_t;
+};
+template <typename T, typename = void>
+inline constexpr bool has_wider_decimal_type = false;
+template <typename T>
+inline constexpr bool has_wider_decimal_type<T, std::void_t<typename WiderDecimalTypeTrait<T>::type>> = true;
+template <typename T>
+using WiderDecimalType = typename WiderDecimalTypeTrait<T>::type;
+
+// Divides a decimal by a non-zero integer (used by AVG). The scale-up of the dividend can overflow even though the
+// quotient fits, so it is retried in a type twice as wide. If *overflow is not null, it is set when the quotient does
+// not fit T (this stays possible only for decimal256, which has no wider type).
+template <typename T>
+T decimal_div_integer(const T& dividend, const T& adjusted_r, int dividend_scale, bool* overflow = nullptr) {
     // compute adjust_scale_factor
     auto [_1, _2, adjust_scale] = compute_decimal_result_type<T, DivOp>(dividend_scale, 0);
     T adjust_scale_factor = get_scale_factor<T>(adjust_scale);
     // scale dividend up by adjust_scale
     T scaled_dividend = 0;
-    DecimalV3Cast::to_decimal<T, T, T, true, false>(dividend, adjust_scale_factor, &scaled_dividend);
+    const bool scale_up_overflow =
+            DecimalV3Cast::scale_up<T, T, true>(dividend, adjust_scale_factor, &scaled_dividend);
+    if (overflow != nullptr) {
+        *overflow = false;
+    }
     // compute the quotient
     T quotient = 0;
-    DecimalV3Arithmetics<T, false>::div_round(scaled_dividend, adjusted_r, &quotient);
-    return quotient;
+    if (LIKELY(!scale_up_overflow)) {
+        DecimalV3Arithmetics<T, false>::div_round(scaled_dividend, adjusted_r, &quotient);
+        return quotient;
+    }
+    if constexpr (has_wider_decimal_type<T>) {
+        using Wide = WiderDecimalType<T>;
+        const Wide wide_dividend = static_cast<Wide>(dividend) * static_cast<Wide>(adjust_scale_factor);
+        Wide wide_quotient = 0;
+        DecimalV3Arithmetics<Wide, false>::div_round(wide_dividend, static_cast<Wide>(adjusted_r), &wide_quotient);
+        static const Wide max_value = static_cast<Wide>(get_max<T>());
+        static const Wide min_value = static_cast<Wide>(get_min<T>());
+        if (overflow != nullptr) {
+            *overflow = wide_quotient > max_value || wide_quotient < min_value;
+        }
+        return static_cast<T>(wide_quotient);
+    } else {
+        if (overflow != nullptr) {
+            *overflow = true;
+        }
+        return quotient;
+    }
 }
 
 template <typename T>
@@ -502,28 +550,6 @@ public:
 private:
     Type _value;
 };
-
-// The integer type twice as wide as the underlying type of a decimal. decimal256 has none.
-template <typename T>
-struct WiderDecimalTypeTrait {};
-template <>
-struct WiderDecimalTypeTrait<int32_t> {
-    using type = int128_t;
-};
-template <>
-struct WiderDecimalTypeTrait<int64_t> {
-    using type = int128_t;
-};
-template <>
-struct WiderDecimalTypeTrait<int128_t> {
-    using type = int256_t;
-};
-template <typename T, typename = void>
-inline constexpr bool has_wider_decimal_type = false;
-template <typename T>
-inline constexpr bool has_wider_decimal_type<T, std::void_t<typename WiderDecimalTypeTrait<T>::type>> = true;
-template <typename T>
-using WiderDecimalType = typename WiderDecimalTypeTrait<T>::type;
 
 template <typename Op, LogicalType Type>
 struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Type>> {
@@ -590,7 +616,9 @@ struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Typ
     static inline bool div_with_scale_up(const LType& l, const RType& r, ResultType* result,
                                          const RType& scale_factor) {
         LType scaled;
-        if (LIKELY(!DecimalV3Cast::scale_up<LType, LType, true>(l, scale_factor, &scaled))) {
+        // Computed outside of LIKELY(): the commas of the template arguments would split the macro arguments.
+        const bool scale_up_overflow = DecimalV3Cast::scale_up<LType, LType, true>(l, scale_factor, &scaled);
+        if (LIKELY(!scale_up_overflow)) {
             return apply<check_overflow, LType, RType, ResultType>(scaled, r, result);
         }
         using Wide = WiderDecimalType<LType>;

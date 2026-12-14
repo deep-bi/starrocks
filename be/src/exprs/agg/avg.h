@@ -17,6 +17,7 @@
 #include "column/type_traits.h"
 #include "exprs/agg/aggregate.h"
 #include "exprs/agg/sum.h"
+#include "exprs/agg/decimal_sum_overflow.h"
 #include "exprs/arithmetic_operation.h"
 #include "exprs/function_context.h"
 #include "gutil/casts.h"
@@ -66,15 +67,63 @@ struct AvgAggregateState {
     int64_t count = 0;
 };
 
+// CheckOverflow: the decimal AVG of the query engine (decimal_avg). The accumulated sum must fit the declared
+// precision of the result type, otherwise the result is NULL, or an error with ERROR_IF_OVERFLOW (see
+// DecimalSumOverflow). The overflow flag is carried by the sum of the state. It is off for the other instantiations.
+// Null predicate of the nullable wrapper of decimal_sum: the result is NULL when the sum overflowed the integer type
+// or does not fit the precision (NULL mode only, with ERROR_IF_OVERFLOW sum reports the error itself).
+// decimal_sum keeps its sum in the first member of the state as well (see SumAggregateState), so the state type
+// of AVG can be used to read it.
+template <typename T>
+struct DecimalSumOverflowNullPred {
+    bool operator()(FunctionContext* ctx, const AvgAggregateState<T>& state) const {
+        return DecimalSumOverflow<T>::result_overflows(state.sum) && (ctx == nullptr || !ctx->error_if_overflow());
+    }
+};
+
+// The average of the state, scaled to the result scale. Returns true if it does not fit the result type
+// (the precision, or the integer type for decimal256, which has no wider type for the scale-up).
+template <typename T>
+bool decimal_avg_overflows(FunctionContext* ctx, const AvgAggregateState<T>& state, T* result) {
+    bool overflow = false;
+    *result = decimal_div_integer<T>(state.sum, T(state.count), ctx->get_arg_type(0)->scale, &overflow);
+    return overflow || DecimalSumOverflow<T>::out_of_range(*result);
+}
+
+// Null predicate of decimal_avg: the result is NULL when the sum overflowed the integer type, or when the average
+// scaled to the result scale does not fit the result type (NULL mode only, with ERROR_IF_OVERFLOW avg reports the
+// error itself).
+template <typename T>
+struct DecimalAvgOverflowNullPred {
+    bool operator()(FunctionContext* ctx, const AvgAggregateState<T>& state) const {
+        if (ctx != nullptr && ctx->error_if_overflow()) {
+            return false;
+        }
+        if (DecimalSumOverflow<T>::is_sentinel(state.sum)) {
+            return true;
+        }
+        if (state.count == 0 || ctx == nullptr) {
+            return false;
+        }
+        T result;
+        return decimal_avg_overflows<T>(ctx, state, &result);
+    }
+};
+
 template <LogicalType LT, typename T = RunTimeCppType<LT>, LogicalType ImmediateLT = ImmediateAvgResultLT<LT>,
-          typename ImmediateType = RunTimeCppType<ImmediateLT>>
+          typename ImmediateType = RunTimeCppType<ImmediateLT>, bool CheckOverflow = false>
 class AvgAggregateFunction final
-        : public AggregateFunctionBatchHelper<AvgAggregateState<ImmediateType>,
-                                              AvgAggregateFunction<LT, T, ImmediateLT, ImmediateType>> {
+        : public AggregateFunctionBatchHelper<
+                  AvgAggregateState<ImmediateType>,
+                  AvgAggregateFunction<LT, T, ImmediateLT, ImmediateType, CheckOverflow>> {
 public:
-    void reset(FunctionContext* ctx, const Columns& args, AggDataPtr state) const override {
-        this->data(state).sum = {};
-        this->data(state).count = 0;
+    using Overflow = DecimalSumOverflow<ImmediateType>;
+
+    // Reports an overflow of the average (ERROR_IF_OVERFLOW mode, see the null predicate of decimal_avg).
+    static void report_avg_overflow(FunctionContext* ctx, bool overflow) {
+        if (UNLIKELY(overflow) && ctx != nullptr) {
+            ctx->set_error("The 'avg' operation involving decimal values overflows", false);
+        }
     }
 
     using InputColumnType = RunTimeColumnType<LT>;
@@ -96,7 +145,11 @@ public:
             } else if constexpr (lt_is_arithmetic<LT>) {
                 this->data(state).sum += column->get_data()[row_num];
             } else if constexpr (lt_is_decimal<LT>) {
-                this->data(state).sum += column->get_data()[row_num];
+                if constexpr (CheckOverflow) {
+                    Overflow::add(ctx, this->data(state).sum, static_cast<ImmediateType>(column->get_data()[row_num]));
+                } else {
+                    this->data(state).sum += column->get_data()[row_num];
+                }
             } else {
                 DCHECK(false) << "Invalid LogicalTypes for avg function";
             }
@@ -111,7 +164,11 @@ public:
             } else if constexpr (lt_is_arithmetic<LT>) {
                 this->data(state).sum -= column->get_data()[row_num];
             } else if constexpr (lt_is_decimal<LT>) {
-                this->data(state).sum -= column->get_data()[row_num];
+                if constexpr (CheckOverflow) {
+                    Overflow::sub(ctx, this->data(state).sum, static_cast<ImmediateType>(column->get_data()[row_num]));
+                } else {
+                    this->data(state).sum -= column->get_data()[row_num];
+                }
             } else {
                 DCHECK(false) << "Invalid LogicalTypes for avg function";
             }
@@ -148,6 +205,30 @@ public:
                                              [[maybe_unused]] bool has_null) const override {
         const int64_t previous_frame_first_position = current_row_position - 1 + rows_start_offset;
         const int64_t current_frame_last_position = current_row_position + rows_end_offset;
+        if constexpr (CheckOverflow) {
+            // Same as the decimal SUM: the incremental update reports no error (ctx is null) because the overflow can
+            // be transient. An overflowed sum cannot be corrected by a subtraction, so the sum of the frame is
+            // computed from scratch. The count is always maintained incrementally.
+            if (!ignore_subtraction && previous_frame_first_position >= partition_start &&
+                previous_frame_first_position < partition_end) {
+                do_update<false>(nullptr, columns, state, previous_frame_first_position);
+            }
+            if (!ignore_addition && current_frame_last_position >= partition_start &&
+                current_frame_last_position < partition_end) {
+                do_update<true>(nullptr, columns, state, current_frame_last_position);
+            }
+            if (Overflow::is_sentinel(this->data(state).sum)) {
+                const auto* column = down_cast<const InputColumnType*>(columns[0]);
+                const int64_t frame_first =
+                        std::max<int64_t>(partition_start, current_row_position + rows_start_offset);
+                const int64_t frame_last = std::min<int64_t>(partition_end - 1, current_frame_last_position);
+                this->data(state).sum = {};
+                for (int64_t i = frame_first; i <= frame_last; ++i) {
+                    Overflow::add(ctx, this->data(state).sum, static_cast<ImmediateType>(column->get_data()[i]));
+                }
+            }
+            return;
+        }
         if (!ignore_subtraction && previous_frame_first_position >= partition_start &&
             previous_frame_first_position < partition_end) {
             do_update<false>(ctx, columns, state, previous_frame_first_position);
@@ -161,7 +242,11 @@ public:
     void merge(FunctionContext* ctx, const Column* column, AggDataPtr __restrict state, size_t row_num) const override {
         DCHECK(column->is_binary());
         Slice slice = column->get(row_num).get_slice();
-        this->data(state).sum += *reinterpret_cast<ImmediateType*>(slice.data);
+        if constexpr (CheckOverflow) {
+            Overflow::merge(ctx, this->data(state).sum, *reinterpret_cast<ImmediateType*>(slice.data));
+        } else {
+            this->data(state).sum += *reinterpret_cast<ImmediateType*>(slice.data);
+        }
         this->data(state).count += *reinterpret_cast<int64_t*>(slice.data + sizeof(ImmediateType));
     }
 
@@ -237,9 +322,16 @@ public:
         } else if constexpr (lt_is_decimal<LT>) {
             static_assert(lt_is_decimal128<ResultLT> || lt_is_decimal256<ResultLT>,
                           "Result type of avg on decimal32/64/128/256 is decimal 128 or 256");
-            auto sum = ResultType(this->data(state).sum);
-            auto count = ResultType(this->data(state).count);
-            result = decimal_div_integer<ResultType>(sum, count, ctx->get_arg_type(0)->scale);
+            if constexpr (CheckOverflow) {
+                // In the default mode the nullable wrapper turns an overflow into NULL (see the null predicate of
+                // decimal_avg) and never calls this function for it. Here the ERROR_IF_OVERFLOW mode reports it.
+                AvgAggregateState<ResultType> avg_state{ResultType(this->data(state).sum), this->data(state).count};
+                report_avg_overflow(ctx, Overflow::is_sentinel(avg_state.sum) || decimal_avg_overflows(ctx, avg_state, &result));
+            } else {
+                auto sum = ResultType(this->data(state).sum);
+                auto count = ResultType(this->data(state).count);
+                result = decimal_div_integer<ResultType>(sum, count, ctx->get_arg_type(0)->scale);
+            }
         } else {
             DCHECK(false) << "Invalid LogicalTypes for avg function";
         }
@@ -264,9 +356,14 @@ public:
         } else if constexpr (lt_is_decimal<LT>) {
             static_assert(lt_is_decimal128<ResultLT> || lt_is_decimal256<ResultLT>,
                           "Result type of avg on decimal32/64/128/256 is decimal 128 or 256");
-            auto sum = ResultType(this->data(state).sum);
-            auto count = ResultType(this->data(state).count);
-            result = decimal_div_integer<ResultType>(sum, count, ctx->get_arg_type(0)->scale);
+            if constexpr (CheckOverflow) {
+                AvgAggregateState<ResultType> avg_state{ResultType(this->data(state).sum), this->data(state).count};
+                report_avg_overflow(ctx, Overflow::is_sentinel(avg_state.sum) || decimal_avg_overflows(ctx, avg_state, &result));
+            } else {
+                auto sum = ResultType(this->data(state).sum);
+                auto count = ResultType(this->data(state).count);
+                result = decimal_div_integer<ResultType>(sum, count, ctx->get_arg_type(0)->scale);
+            }
         } else {
             DCHECK(false) << "Invalid LogicalTypes for avg function";
         }
@@ -280,6 +377,7 @@ public:
 
 template <LogicalType LT, typename = DecimalLTGuard<LT>>
 using DecimalAvgAggregateFunction =
-        AvgAggregateFunction<LT, RunTimeCppType<LT>, (LT == TYPE_DECIMAL256) ? TYPE_DECIMAL256 : TYPE_DECIMAL128>;
+        AvgAggregateFunction<LT, RunTimeCppType<LT>, (LT == TYPE_DECIMAL256) ? TYPE_DECIMAL256 : TYPE_DECIMAL128,
+                             RunTimeCppType<(LT == TYPE_DECIMAL256) ? TYPE_DECIMAL256 : TYPE_DECIMAL128>, true>;
 
 } // namespace starrocks
