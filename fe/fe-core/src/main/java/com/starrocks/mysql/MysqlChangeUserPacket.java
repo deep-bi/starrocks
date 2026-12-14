@@ -19,6 +19,7 @@ package com.starrocks.mysql;
 
 import com.google.common.collect.Maps;
 
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.Map;
 
@@ -59,16 +60,27 @@ public class MysqlChangeUserPacket extends MysqlPacket {
             return false;
         }
         buffer.position(1);
+        try {
+            return readFields(buffer);
+        } catch (BufferUnderflowException e) {
+            // a field runs past the end of the packet
+            return false;
+        }
+    }
+
+    private boolean readFields(ByteBuffer buffer) {
         userName = new String(MysqlCodec.readNulTerminateString(buffer));
         if (1 > buffer.remaining()) {
             return false;
         }
         // parse the password with the capability previously set on connecting
+        // Its length stays length-encoded, as earlier releases read it. Connector/Python's pure-Python implementation
+        // sends it that way, while the C client and Connector/J send one byte. Both forms agree up to 250 bytes.
         if (capability.isPluginAuthDataLengthEncoded()) {
-            authResponse = MysqlCodec.readLenEncodedString(buffer);
+            authResponse = readLengthEncodedField(buffer);
         } else if (capability.isSecureConnection()) {
             int len = MysqlCodec.readInt1(buffer);
-            authResponse = MysqlCodec.readFixedString(buffer, len);
+            authResponse = readField(buffer, len);
         } else {
             authResponse = MysqlCodec.readNulTerminateString(buffer);
         }
@@ -87,15 +99,36 @@ public class MysqlChangeUserPacket extends MysqlPacket {
         // attribute map, no use now.
         if (0 < buffer.remaining() && capability.isConnectAttrs()) {
             connectAttributes = Maps.newHashMap();
-            long connectionAttributesLength = MysqlCodec.readVInt(buffer);
+            long connectionAttributesLength = readLength(buffer);
             int connAttrBeginPos = buffer.position();
             while (buffer.position() < connAttrBeginPos + connectionAttributesLength) {
-                String key = new String(MysqlCodec.readLenEncodedString(buffer));
-                String value = new String(MysqlCodec.readLenEncodedString(buffer));
+                String key = new String(readLengthEncodedField(buffer));
+                String value = new String(readLengthEncodedField(buffer));
                 connectAttributes.put(key, value);
             }
         }
         return true;
+    }
+
+    // A length-encoded integer. The NULL marker 0xfb, which no length in this packet may carry, counts as a field
+    // that runs past the end of the packet.
+    private static long readLength(ByteBuffer buffer) {
+        if (buffer.hasRemaining() && (buffer.get(buffer.position()) & 0xff) == 0xfb) {
+            throw new BufferUnderflowException();
+        }
+        return MysqlCodec.readVInt(buffer);
+    }
+
+    // A length-encoded field, whose length has to fit in the rest of the packet.
+    private static byte[] readLengthEncodedField(ByteBuffer buffer) {
+        return readField(buffer, readLength(buffer));
+    }
+
+    private static byte[] readField(ByteBuffer buffer, long length) {
+        if (length < 0 || length > buffer.remaining()) {
+            throw new BufferUnderflowException();
+        }
+        return MysqlCodec.readFixedString(buffer, (int) length);
     }
 
     @Override

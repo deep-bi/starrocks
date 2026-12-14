@@ -54,6 +54,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -77,6 +78,9 @@ public class ConnectScheduler {
     private final Map<String, ArrowFlightSqlConnectContext> arrowFlightSqlConnectContextMap = Maps.newConcurrentMap();
 
     private final Map<String, AtomicInteger> connCountByUser = Maps.newConcurrentMap();
+    // The user each registered connection is counted against, guarded by connStatsLock. A context names the user
+    // it switches to before the switch is counted, so a connection that closes meanwhile cannot go by its name.
+    private final Map<ConnectContext, String> countedUserByConnection = new IdentityHashMap<>();
     private final RoleConnectionManager roleConnectionManager;
     private final ReentrantLock connStatsLock = new ReentrantLock();
 
@@ -158,12 +162,14 @@ public class ConnectScheduler {
                         ", connectionMap.size=" + connectionMap.size() +
                         ", node=" + ctx.getGlobalStateMgr().getNodeMgr().getSelfNode());
             }
-            // Check user
-            AtomicInteger currentConnAtomic = connCountByUser.get(ctx.getQualifiedUser());
+            // Check user. Its name is read once: another thread can rename the context meanwhile, and the user
+            // charged has to be the one recorded below.
+            String qualifiedUser = ctx.getQualifiedUser();
+            AtomicInteger currentConnAtomic = connCountByUser.get(qualifiedUser);
             int currentConn = currentConnAtomic == null ? 0 : currentConnAtomic.get();
-            long currentUserMaxConn = ctx.getGlobalStateMgr().getAuthenticationMgr().getMaxConn(ctx.getQualifiedUser());
+            long currentUserMaxConn = ctx.getGlobalStateMgr().getAuthenticationMgr().getMaxConn(qualifiedUser);
             if (currentConn >= currentUserMaxConn) {
-                String userErrMsg = "Reach user-level(qualifiedUser: " + ctx.getQualifiedUser() + ") connection limit, " +
+                String userErrMsg = "Reach user-level(qualifiedUser: " + qualifiedUser + ") connection limit, " +
                         "currentUserMaxConn=" + currentUserMaxConn + ", connectionMap.size=" + connectionMap.size() +
                         ", connByUser.totConn=" + connCountByUser.values().stream().mapToInt(AtomicInteger::get).sum() +
                         ", user.currConn=" + currentConn +
@@ -186,7 +192,8 @@ public class ConnectScheduler {
                 }
                 return handleExistingConnection(ctx, existing);
             }
-            connCountByUser.computeIfAbsent(ctx.getQualifiedUser(), ignored -> new AtomicInteger()).incrementAndGet();
+            connCountByUser.computeIfAbsent(qualifiedUser, ignored -> new AtomicInteger()).incrementAndGet();
+            countedUserByConnection.put(ctx, qualifiedUser);
 
             if (ctx.isArrowFlightSql()) {
                 ArrowFlightSqlConnectContext context = (ArrowFlightSqlConnectContext) ctx;
@@ -265,22 +272,24 @@ public class ConnectScheduler {
 
             newCounter.incrementAndGet();
 
-            if (oldQualifiedUser != null) {
-                AtomicInteger oldCounter = connCountByUser.get(oldQualifiedUser);
+            String countedUser = countedUserByConnection.put(ctx, newQualifiedUser);
+            String previousUser = countedUser != null ? countedUser : oldQualifiedUser;
+            if (previousUser != null) {
+                AtomicInteger oldCounter = connCountByUser.get(previousUser);
                 if (oldCounter != null) {
                     int oldCountAfterDecrement = oldCounter.decrementAndGet();
                     if (oldCountAfterDecrement < 0) {
                         LOG.warn("Negative connection count detected for user {} during user change of connection {}",
-                                oldQualifiedUser, ctx.getConnectionId());
+                                previousUser, ctx.getConnectionId());
                         oldCounter.set(0);
                         oldCountAfterDecrement = 0;
                     }
                     if (oldCountAfterDecrement == 0) {
-                        connCountByUser.remove(oldQualifiedUser, oldCounter);
+                        connCountByUser.remove(previousUser, oldCounter);
                     }
                 } else {
                     LOG.warn("Missing connection counter for user {} during user change of connection {}",
-                            oldQualifiedUser, ctx.getConnectionId());
+                            previousUser, ctx.getConnectionId());
                 }
             }
             return new Pair<>(true, null);
@@ -301,15 +310,19 @@ public class ConnectScheduler {
             // happens to own the same id.
             removed = connectionMap.remove((long) ctx.getConnectionId(), ctx);
             if (removed) {
-                AtomicInteger conns = connCountByUser.get(ctx.getQualifiedUser());
+                String countedUser = countedUserByConnection.remove(ctx);
+                if (countedUser == null) {
+                    countedUser = ctx.getQualifiedUser();
+                }
+                AtomicInteger conns = connCountByUser.get(countedUser);
                 if (conns != null) {
                     if (conns.decrementAndGet() <= 0) {
-                        connCountByUser.remove(ctx.getQualifiedUser());
+                        connCountByUser.remove(countedUser);
                     }
                 }
                 LOG.info("Connection closed. remote={}, connectionId={}, qualifiedUser={}, user.currConn={}",
                         ctx.getMysqlChannel().getRemoteHostPortString(), ctx.getConnectionId(),
-                        ctx.getQualifiedUser(), conns != null ? Integer.toString(conns.get()) : "nil");
+                        countedUser, conns != null ? Integer.toString(conns.get()) : "nil");
             }
             // releases exactly the roles this connection was counted against, if any
             roleConnectionManager.unregisterConnection(ctx);
