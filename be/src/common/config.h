@@ -478,7 +478,8 @@ CONF_Int32(be_http_num_workers, "48");
 // only adds optional TLS to brpc_port.
 CONF_Bool(be_http_ssl_enable, "false");
 // CA bundle (PEM file) that this BE trusts when it calls other BEs and the FEs over https, as clone,
-// replication, CREATE FILE downloads and fe_metrics queries do when be_http_ssl_enable is true.
+// replication, CREATE FILE downloads, fe_metrics queries and information_schema.load_tracking_logs do
+// when be_http_ssl_enable is true.
 // Required in that case. Peer certificates must name each node by the host it is registered with.
 CONF_String(be_http_ssl_ca_cert_file, "");
 // Period to update rate counters and sampling counters in ms.
