@@ -19,6 +19,8 @@
 
 namespace starrocks {
 
+class HttpClient;
+
 class SchemaLoadTrackingLogsScanner : public SchemaScanner {
 public:
     SchemaLoadTrackingLogsScanner();
@@ -29,7 +31,8 @@ public:
 
 private:
     Status fill_chunk(ChunkPtr* chunk);
-    void _fill_tracking_msg(std::string url);
+    void _fill_tracking_msg(const std::string& url, const std::string& load_type);
+    static Status _init_tracking_client(HttpClient* client, const std::string& url, const std::string& load_type);
 
     std::vector<std::string> _tracking_msg_vec;
     int64_t _start_ts;

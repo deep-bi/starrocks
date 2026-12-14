@@ -16,6 +16,7 @@ package com.starrocks.summary;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
+import com.starrocks.http.BackendHttpEndpoint;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.RunMode;
 import com.starrocks.server.WarehouseManager;
@@ -80,7 +81,7 @@ class StreamLoader {
         if (be.isEmpty()) {
             return new Response(HttpStatus.SC_PRECONDITION_FAILED, "doesn't found available be node");
         }
-        URI uri = new URI("http", null, be.get().getHost(), be.get().getHttpPort(), loadUrlStr, null, null);
+        URI uri = loadUri(be.get().getHost(), be.get().getHttpPort());
         HttpRequest request = HttpRequest.newBuilder(uri)
                 .header("Authorization", "Basic " + authEncoding)
                 .header("Content-Type", "text/plain; charset=UTF-8")
@@ -105,6 +106,11 @@ class StreamLoader {
             }
         }
         return new Response(response.statusCode(), response.body());
+    }
+
+    // The batch goes straight to the HTTP port of a BE or CN, so it follows be_https_enabled like the FE redirects.
+    URI loadUri(String host, int port) throws URISyntaxException {
+        return new URI(BackendHttpEndpoint.getScheme(), null, host, port, loadUrlStr, null, null);
     }
 
     private static Optional<ComputeNode> chooseBENode() {

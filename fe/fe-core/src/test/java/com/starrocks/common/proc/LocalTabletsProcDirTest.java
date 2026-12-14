@@ -35,6 +35,7 @@ import com.starrocks.catalog.Replica;
 import com.starrocks.catalog.SinglePartitionInfo;
 import com.starrocks.catalog.TabletMeta;
 import com.starrocks.catalog.Type;
+import com.starrocks.common.Config;
 import com.starrocks.common.jmockit.Deencapsulation;
 import com.starrocks.qe.VariableMgr;
 import com.starrocks.server.GlobalStateMgr;
@@ -167,5 +168,25 @@ public class LocalTabletsProcDirTest {
         Assertions.assertEquals((long) result.get(2).get(0), tablet2Id);
         Assertions.assertEquals(result.get(2).get(1), -1);
         Assertions.assertEquals(result.get(2).get(2), -1);
+
+        // The MetaUrl and CompactionStatus links follow be_https_enabled.
+        int metaUrl = LocalTabletsProcDir.TITLE_NAMES.indexOf("MetaUrl");
+        int compactionStatus = LocalTabletsProcDir.TITLE_NAMES.indexOf("CompactionStatus");
+        String hostPort = "127.0.0." + ((long) result.get(0).get(2) == backendId ? 1 : 2) + ":" + b1.getHttpPort();
+        Assertions.assertEquals("http://" + hostPort + "/api/meta/header/" + tablet1Id, result.get(0).get(metaUrl));
+        Assertions.assertEquals("http://" + hostPort + "/api/compaction/show?tablet_id=" + tablet1Id,
+                result.get(0).get(compactionStatus));
+        boolean original = Config.be_https_enabled;
+        Config.be_https_enabled = true;
+        try {
+            List<List<Comparable>> httpsResult = tabletsProcDir.fetchComparableResult(-1, -1, null, null, false);
+            Assertions.assertEquals(result.get(0).get(1), httpsResult.get(0).get(1));
+            Assertions.assertEquals("https://" + hostPort + "/api/meta/header/" + tablet1Id,
+                    httpsResult.get(0).get(metaUrl));
+            Assertions.assertEquals("https://" + hostPort + "/api/compaction/show?tablet_id=" + tablet1Id,
+                    httpsResult.get(0).get(compactionStatus));
+        } finally {
+            Config.be_https_enabled = original;
+        }
     }
 }
