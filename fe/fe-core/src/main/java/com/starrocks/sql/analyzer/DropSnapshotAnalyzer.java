@@ -165,6 +165,11 @@ public class DropSnapshotAnalyzer {
                 if (Strings.isNullOrEmpty(timestamp)) {
                     return false;
                 }
+                if (Repository.parseBackupTimestamp(timestamp) == null) {
+                    ErrorReport.reportSemanticException(ErrorCode.ERR_COMMON_ERROR, "Invalid backup timestamp '"
+                            + timestamp + "'. Use yyyy-MM-dd-HH-mm-ss-SSS, or yyyy-MM-dd-HH-mm-ss, which means "
+                            + "millisecond 000");
+                }
                 String firstOperator = dropSnapshotStmt.getTimestampOperator();
                 if (firstOperator == null) {
                     dropSnapshotStmt.setTimestampOperator(operator);

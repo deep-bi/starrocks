@@ -61,7 +61,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
+import java.time.temporal.ChronoField;
 import java.util.List;
 
 /*
@@ -110,6 +115,19 @@ public class Repository implements Writable, GsonPostProcessable {
 
     private static final String PATH_DELIMITER = "/";
     private static final String CHECKSUM_SEPARATOR = ".";
+
+    // A backup timestamp as BACKUP writes it (BackupJob.TIMESTAMP_FORMAT), or the same without the milliseconds:
+    // fixed widths, no sign, and only real dates and times
+    private static final DateTimeFormatter BACKUP_TIMESTAMP_FORMATTER = new DateTimeFormatterBuilder()
+            .appendValue(ChronoField.YEAR, 4).appendLiteral('-')
+            .appendValue(ChronoField.MONTH_OF_YEAR, 2).appendLiteral('-')
+            .appendValue(ChronoField.DAY_OF_MONTH, 2).appendLiteral('-')
+            .appendValue(ChronoField.HOUR_OF_DAY, 2).appendLiteral('-')
+            .appendValue(ChronoField.MINUTE_OF_HOUR, 2).appendLiteral('-')
+            .appendValue(ChronoField.SECOND_OF_MINUTE, 2)
+            .optionalStart().appendLiteral('-').appendValue(ChronoField.MILLI_OF_SECOND, 3).optionalEnd()
+            .toFormatter()
+            .withResolverStyle(ResolverStyle.STRICT);
 
     @SerializedName("id")
     private long id;
@@ -381,12 +399,39 @@ public class Repository implements Writable, GsonPostProcessable {
         return Status.OK;
     }
 
+    // Parse a backup timestamp with or without the milliseconds; without them, it is millisecond 000 of that
+    // second. Decimal digits of any script count: 3.5 and 4.0 FEs named job info files in the JVM's default locale,
+    // with Arabic-Indic digits under ar-EG for example. Returns null for anything else
+    public static LocalDateTime parseBackupTimestamp(String timestamp) {
+        if (timestamp == null) {
+            return null;
+        }
+        String asciiDigits = timestamp.codePoints()
+                .map(c -> Character.digit(c, 10) >= 0 ? '0' + Character.digit(c, 10) : c)
+                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
+                .toString();
+        try {
+            return LocalDateTime.parse(asciiDigits, BACKUP_TIMESTAMP_FORMATTER);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
     // Find the snapshots with a backup timestamp within [minTimestamp, maxTimestamp]; a null bound is open.
     // Only the given snapshots are checked, or all snapshots of the repository when snapshotNames is null.
+    // Timestamps are compared as times, so the bounds and the snapshots may have the milliseconds or not
     public Status findSnapshotsByTimestamp(List<String> snapshotNames, String minTimestamp, String maxTimestamp,
                                            List<String> matched) {
         if (minTimestamp == null && maxTimestamp == null) {
             return new Status(ErrCode.COMMON_ERROR, "Timestamp filter cannot be empty");
+        }
+        LocalDateTime min = parseBackupTimestamp(minTimestamp);
+        if (minTimestamp != null && min == null) {
+            return new Status(ErrCode.COMMON_ERROR, "Invalid backup timestamp '" + minTimestamp + "'");
+        }
+        LocalDateTime max = parseBackupTimestamp(maxTimestamp);
+        if (maxTimestamp != null && max == null) {
+            return new Status(ErrCode.COMMON_ERROR, "Invalid backup timestamp '" + maxTimestamp + "'");
         }
 
         List<String> candidates = snapshotNames;
@@ -417,8 +462,12 @@ public class Repository implements Writable, GsonPostProcessable {
                 if (ts.startsWith("Invalid:")) {
                     continue;
                 }
-                if ((minTimestamp == null || ts.compareTo(minTimestamp) >= 0)
-                        && (maxTimestamp == null || ts.compareTo(maxTimestamp) <= 0)) {
+                LocalDateTime time = parseBackupTimestamp(ts);
+                if (time == null) {
+                    LOG.warn("Skipping timestamp '{}' of snapshot '{}': not a backup timestamp", ts, snapshotName);
+                    continue;
+                }
+                if ((min == null || !time.isBefore(min)) && (max == null || !time.isAfter(max))) {
                     matched.add(snapshotName);
                     break;
                 }
