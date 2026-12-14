@@ -141,6 +141,15 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
     // this lock is used for handling one backup or restore request at a time.
     private ReentrantLock seqlock = new ReentrantLock();
 
+    // The snapshot info reads of RESTORE statements, which run without the lock, each from its start until RESTORE has
+    // checked it under the lock. DROP SNAPSHOT marks the reads of the snapshots it started deleting, so RESTORE knows
+    // under the lock whether its read still holds. Like the lock, they cover the statements that this FE runs
+    private final Set<SnapshotInfoRead> snapshotInfoReads = Sets.newConcurrentHashSet();
+
+    // RESTORE reads the snapshot info again, without the lock, when it may have changed before RESTORE got the lock,
+    // and fails after this many reads
+    private static final int MAX_RESTORE_SNAPSHOT_INFO_READS = 3;
+
     private boolean isInit = false;
 
     private GlobalStateMgr globalStateMgr;
@@ -272,27 +281,115 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
     // the entry method of submitting a backup or restore job
     public void process(AbstractBackupStmt stmt) throws DdlException {
-        // check if repo exist
-        String repoName = stmt.getRepoName();
+        // A snapshot is one directory of the repository
+        if (stmt instanceof BackupStmt && Strings.nullToEmpty(stmt.getLabel()).contains("/")) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Invalid snapshot name: " + stmt.getLabel()
+                    + ". A snapshot name cannot contain '/'");
+        }
+        // The backup timestamp completes the name of a job info file in the directory of the snapshot
+        if (stmt instanceof RestoreStmt
+                && Strings.nullToEmpty(((RestoreStmt) stmt).getBackupTimestamp()).contains("/")) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Invalid backup_timestamp property: "
+                    + ((RestoreStmt) stmt).getBackupTimestamp() + ". A backup timestamp cannot contain '/'");
+        }
+
+        for (int read = 1; ; read++) {
+            // A missing repository or snapshot info fails here, before the lock that the statements of every
+            // repository take, so a repository that does not answer this read does not hold the lock. The read is
+            // registered before it starts, so a DROP SNAPSHOT that ends after the read started marks it
+            Repository checkedRepository = getRepository(stmt.getRepoName());
+            SnapshotInfoRead infoRead = null;
+            try {
+                BackupJobInfo checkedJobInfo = null;
+                if (stmt instanceof RestoreStmt) {
+                    infoRead = new SnapshotInfoRead(checkedRepository.getId(), stmt.getLabel());
+                    snapshotInfoReads.add(infoRead);
+                    checkedJobInfo = readJobInfo(checkedRepository, (RestoreStmt) stmt);
+                }
+
+                // Try to get sequence lock.
+                // We expect at most one operation on a repo at same time.
+                // But this operation may take a few seconds with lock held.
+                // So we use tryLock() to give up this operation if we can not get lock.
+                // The repository is looked up again and the snapshot info checked under the lock, so DROP REPOSITORY
+                // and DROP SNAPSHOT can not change them before the job is registered.
+                tryLock();
+                try {
+                    Repository repository = getRepository(stmt.getRepoName());
+                    // In this cluster only DROP SNAPSHOT deletes a snapshot, and BACKUP refuses an existing name, so
+                    // the snapshot info holds unless the repository was created again or a DROP SNAPSHOT started
+                    // deleting the snapshot since the read started
+                    if (infoRead == null || (repository.getId() == checkedRepository.getId() && !infoRead.stale)) {
+                        submitJob(stmt, repository, checkedJobInfo);
+                        return;
+                    }
+                } finally {
+                    seqlock.unlock();
+                }
+            } finally {
+                if (infoRead != null) {
+                    snapshotInfoReads.remove(infoRead);
+                }
+            }
+            // The snapshot info may have changed, so it is read again, without the lock
+            if (read == MAX_RESTORE_SNAPSHOT_INFO_READS) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + stmt.getRepoName()
+                        + " kept changing while RESTORE was submitted. Please try again");
+            }
+        }
+    }
+
+    private Repository getRepository(String repoName) throws DdlException {
         Repository repository = repoMgr.getRepo(repoName);
-        Database db = null;
-        BackupJobInfo jobInfo = null;
         if (repository == null) {
             ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + repoName + " does not exist");
         }
+        return repository;
+    }
+
+    // Check if snapshot exist in repository, if existed, get jobInfo for restore process
+    private BackupJobInfo readJobInfo(Repository repository, RestoreStmt stmt) throws DdlException {
+        List<BackupJobInfo> infos = Lists.newArrayList();
+        Status status = repository.getSnapshotInfoFile(stmt.getLabel(), stmt.getBackupTimestamp(), infos);
+        if (!status.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Failed to get info of snapshot '" + stmt.getLabel() + "' because: "
+                            + status.getErrMsg() + ". Maybe specified wrong backup timestamp");
+        }
+        Preconditions.checkState(infos.size() == 1);
+        return infos.get(0);
+    }
+
+    // A read of the snapshot info of label in a repository by RESTORE
+    private static final class SnapshotInfoRead {
+        private final long repositoryId;
+        private final String label;
+        // Set under the lock by a DROP SNAPSHOT that started deleting the snapshot of this read
+        private boolean stale = false;
+
+        private SnapshotInfoRead(long repositoryId, String label) {
+            this.repositoryId = repositoryId;
+            this.label = Strings.nullToEmpty(label);
+        }
+    }
+
+    // Marks the reads of the snapshot info of snapshotNames in repository as stale. A label with '/' is a path that can
+    // lead into the directory of any snapshot of the repository, so a drop of any snapshot of the repository marks its
+    // reads
+    private void markSnapshotInfoReadsStale(Repository repository, List<String> snapshotNames) {
+        for (SnapshotInfoRead read : snapshotInfoReads) {
+            if (read.repositoryId == repository.getId()
+                    && (read.label.contains("/") || snapshotNames.contains(read.label))) {
+                read.stale = true;
+            }
+        }
+    }
+
+    private void submitJob(AbstractBackupStmt stmt, Repository repository, BackupJobInfo jobInfo)
+            throws DdlException {
+        Database db = null;
 
         if (stmt instanceof RestoreStmt) {
-            // Check if snapshot exist in repository, if existed, get jobInfo for restore process
-            List<BackupJobInfo> infos = Lists.newArrayList();
-            Status status = repository.getSnapshotInfoFile(stmt.getLabel(), ((RestoreStmt) stmt).getBackupTimestamp(), infos);
-            if (!status.ok()) {
-                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                        "Failed to get info of snapshot '" + stmt.getLabel() + "' because: "
-                                + status.getErrMsg() + ". Maybe specified wrong backup timestamp");
-            }
-            Preconditions.checkState(infos.size() == 1);
-            jobInfo = infos.get(0);
-
             if (jobInfo.dbName == null || jobInfo.dbName.isEmpty()) {
                 // if jobInfo.dbName == null, means that this snapshot only contains external catalog info
                 if ((stmt.getOriginDbName() != null && !stmt.getOriginDbName().isEmpty()) ||
@@ -338,29 +435,20 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
             }
         }
 
-        // Try to get sequence lock.
-        // We expect at most one operation on a repo at same time.
-        // But this operation may take a few seconds with lock held.
-        // So we use tryLock() to give up this operation if we can not get lock.
-        tryLock();
-        try {
-            // Check if there is backup or restore job running on this database
-            AbstractJob currentJob = dbIdToBackupOrRestoreJob.get(stmt.containsExternalCatalog() ? FAKE_DB_ID : db.getId());
-            if (currentJob != null && currentJob.getDbId() == FAKE_DB_ID && !currentJob.isDone()) {
-                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                        "Can only run one backup or restore job of external catalog");
-            } else if (currentJob != null && !currentJob.isDone()) {
-                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                        "Can only run one backup or restore job of a database at same time");
-            }
+        // Check if there is backup or restore job running on this database
+        AbstractJob currentJob = dbIdToBackupOrRestoreJob.get(stmt.containsExternalCatalog() ? FAKE_DB_ID : db.getId());
+        if (currentJob != null && currentJob.getDbId() == FAKE_DB_ID && !currentJob.isDone()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Can only run one backup or restore job of external catalog");
+        } else if (currentJob != null && !currentJob.isDone()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Can only run one backup or restore job of a database at same time");
+        }
 
-            if (stmt instanceof BackupStmt) {
-                backup(repository, db, (BackupStmt) stmt);
-            } else if (stmt instanceof RestoreStmt) {
-                restore(repository, db, (RestoreStmt) stmt, jobInfo);
-            }
-        } finally {
-            seqlock.unlock();
+        if (stmt instanceof BackupStmt) {
+            backup(repository, db, (BackupStmt) stmt);
+        } else if (stmt instanceof RestoreStmt) {
+            restore(repository, db, (RestoreStmt) stmt, jobInfo);
         }
     }
 
@@ -512,6 +600,11 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
     private void restore(Repository repository, Database db, RestoreStmt stmt, BackupJobInfo jobInfo) throws DdlException {
         BackupMeta backupMeta = downloadAndDeserializeMetaInfo(jobInfo, repository, stmt);
+        // A restore job can not run without the meta, so the statement fails instead of registering one
+        if (backupMeta == null) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Failed to read the backup meta of snapshot '"
+                    + stmt.getLabel() + "' in repository " + repository.getName());
+        }
 
         // check the original dbName existed in snapshot or not
         if (!stmt.getOriginDbName().isEmpty() && !stmt.getOriginDbName().equals(jobInfo.dbName)) {
@@ -565,25 +658,43 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
 
     // Process DROP SNAPSHOT statement
     public void dropSnapshot(DropSnapshotStmt stmt) throws DdlException {
-        // Check if repo exist
-        String repoName = stmt.getRepoName();
-        Repository repository = repoMgr.getRepo(repoName);
-        if (repository == null) {
-            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + repoName + " does not exist");
-        }
-
-        if (repository.isReadOnly()) {
-            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + repository.getName()
-                    + " is read only");
-        }
-
-        // Try to get sequence lock to ensure no concurrent backup/restore operations
+        // Try to get sequence lock to ensure no concurrent backup/restore operations. As in dropRepository, it is
+        // taken before the repository lookup, so the job check and the deletes use the same repository
         tryLock();
+        Repository repository = null;
+        // the snapshots whose deletes this statement started
+        List<String> deletingSnapshots = null;
         try {
+            // Check if repo exist
+            String repoName = stmt.getRepoName();
+            repository = repoMgr.getRepo(repoName);
+            if (repository == null) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + repoName + " does not exist");
+            }
+
+            if (repository.isReadOnly()) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Repository " + repository.getName()
+                        + " is read only");
+            }
+
             Status status;
+            String minTimestamp = Strings.emptyToNull(stmt.getMinTimestamp());
+            String maxTimestamp = Strings.emptyToNull(stmt.getMaxTimestamp());
 
             if (!Strings.isNullOrEmpty(stmt.getSnapshotName())) {
                 // Drop specific snapshot
+                checkSnapshotsExist(repository, Lists.newArrayList(stmt.getSnapshotName()));
+                if (minTimestamp != null || maxTimestamp != null) {
+                    // SNAPSHOT = 'x' AND TIMESTAMP ...: x is dropped only if its timestamp matches
+                    List<String> matched = findSnapshotsByTimestamp(repository,
+                            Lists.newArrayList(stmt.getSnapshotName()), minTimestamp, maxTimestamp);
+                    if (matched.isEmpty()) {
+                        ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '"
+                                + stmt.getSnapshotName() + "' does not match the timestamp filter");
+                    }
+                }
+                checkSnapshotsNotInUse(repository, Lists.newArrayList(stmt.getSnapshotName()));
+                deletingSnapshots = Lists.newArrayList(stmt.getSnapshotName());
                 status = repository.deleteSnapshot(stmt.getSnapshotName());
                 if (!status.ok()) {
                     ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
@@ -592,40 +703,112 @@ public class BackupHandler extends FrontendDaemon implements Writable, MemoryTra
                 LOG.info("Successfully dropped snapshot '{}' from repository '{}'", stmt.getSnapshotName(), repoName);
             } else if (!stmt.getSnapshotNames().isEmpty()) {
                 // Drop multiple snapshots specified in IN clause
-                int successCount = 0;
-                int failCount = 0;
-                for (String snapshotName : stmt.getSnapshotNames()) {
-                    status = repository.deleteSnapshot(snapshotName);
-                    if (status.ok()) {
-                        successCount++;
-                    } else {
-                        failCount++;
-                        LOG.warn("Failed to drop snapshot '{}' from repository '{}': {}",
-                                snapshotName, repoName, status.getErrMsg());
-                    }
-                }
-                LOG.info("Dropped {} snapshots successfully, {} failed from repository '{}'",
-                        successCount, failCount, repoName);
-
-                if (failCount > 0) {
-                    ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                            "Failed to drop " + failCount + " out of " + (successCount + failCount) + " snapshots");
-                }
-            } else if (!Strings.isNullOrEmpty(stmt.getTimestamp()) && !Strings.isNullOrEmpty(stmt.getTimestampOperator())) {
+                checkSnapshotsExist(repository, stmt.getSnapshotNames());
+                checkSnapshotsNotInUse(repository, stmt.getSnapshotNames());
+                deletingSnapshots = stmt.getSnapshotNames();
+                dropSnapshots(repository, stmt.getSnapshotNames());
+            } else if (minTimestamp != null || maxTimestamp != null) {
                 // Drop snapshots based on timestamp filter
-                status = repository.deleteSnapshotsByTimestamp(stmt.getTimestampOperator(), stmt.getTimestamp());
-                if (!status.ok()) {
+                List<String> matched = findSnapshotsByTimestamp(repository, null, minTimestamp, maxTimestamp);
+                if (matched.isEmpty()) {
                     ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
-                            "Failed to drop snapshots with timestamp filter: " + status.getErrMsg());
+                            "Failed to drop snapshots with timestamp filter: "
+                                    + "No snapshots found matching the timestamp criteria");
                 }
-                LOG.info("Successfully dropped snapshots with timestamp {} {} from repository '{}'",
-                        stmt.getTimestampOperator(), stmt.getTimestamp(), repoName);
+                checkSnapshotsNotInUse(repository, matched);
+                deletingSnapshots = matched;
+                dropSnapshots(repository, matched);
             } else {
                 ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
                         "Must specify snapshot name or timestamp filter for DROP SNAPSHOT");
             }
         } finally {
+            // Marked after the deletes, so a RESTORE whose read started before they ended reads the snapshot info
+            // again. A delete that fails may still have removed files, so it marks too. A drop refused before its first
+            // delete changed nothing and marks nothing
+            if (deletingSnapshots != null) {
+                markSnapshotInfoReadsStale(repository, deletingSnapshots);
+            }
             seqlock.unlock();
+        }
+    }
+
+    // Drop each snapshot; a failure does not stop the others
+    private void dropSnapshots(Repository repository, List<String> snapshotNames) throws DdlException {
+        int successCount = 0;
+        int failCount = 0;
+        for (String snapshotName : snapshotNames) {
+            Status status = repository.deleteSnapshot(snapshotName);
+            if (status.ok()) {
+                successCount++;
+            } else {
+                failCount++;
+                LOG.warn("Failed to drop snapshot '{}' from repository '{}': {}",
+                        snapshotName, repository.getName(), status.getErrMsg());
+            }
+        }
+        LOG.info("Dropped {} snapshots successfully, {} failed from repository '{}'",
+                successCount, failCount, repository.getName());
+
+        if (failCount > 0) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Failed to drop " + failCount + " out of " + (successCount + failCount) + " snapshots");
+        }
+    }
+
+    // The given snapshots, or all snapshots of the repository when snapshotNames is null, that have a backup
+    // timestamp within the bounds; a null bound is open
+    private List<String> findSnapshotsByTimestamp(Repository repository, List<String> snapshotNames,
+                                                  String minTimestamp, String maxTimestamp) throws DdlException {
+        List<String> matched = Lists.newArrayList();
+        Status status = repository.findSnapshotsByTimestamp(snapshotNames, minTimestamp, maxTimestamp, matched);
+        if (!status.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR,
+                    "Failed to drop snapshots with timestamp filter: " + status.getErrMsg());
+        }
+        return matched;
+    }
+
+    // A snapshot that an unfinished backup or restore job of this repository uses is not dropped. A job whose
+    // label contains '/' may keep its files inside another snapshot's directory, so it stops every drop. The
+    // repository and the label are compared first: isDone() of a backup job waits while the job runs a step,
+    // such as its meta upload
+    private void checkSnapshotsNotInUse(Repository repository, List<String> snapshotNames) throws DdlException {
+        Set<String> names = Sets.newHashSet(snapshotNames);
+        for (AbstractJob job : dbIdToBackupOrRestoreJob.values()) {
+            if (job.getRepoId() != repository.getId()) {
+                continue;
+            }
+            String label = Strings.nullToEmpty(job.getLabel());
+            boolean named = names.contains(label);
+            if ((!named && !label.contains("/")) || job.isDone()) {
+                continue;
+            }
+            if (named) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + label
+                        + "' is used by a running backup or restore job. Can not drop it");
+            } else {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + label
+                        + "' is used by a running backup or restore job. Can not drop snapshots in repository "
+                        + repository.getName() + " until it finishes");
+            }
+        }
+    }
+
+    // Every named snapshot must be listed in the repository, otherwise nothing is dropped
+    private void checkSnapshotsExist(Repository repository, List<String> snapshotNames) throws DdlException {
+        List<String> listed = Lists.newArrayList();
+        Status status = repository.listSnapshots(listed);
+        if (!status.ok()) {
+            ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Failed to list snapshots in repository "
+                    + repository.getName() + ": " + status.getErrMsg());
+        }
+        Set<String> listedNames = Sets.newHashSet(listed);
+        for (String snapshotName : snapshotNames) {
+            if (!listedNames.contains(snapshotName)) {
+                ErrorReport.reportDdlException(ErrorCode.ERR_COMMON_ERROR, "Snapshot '" + snapshotName
+                        + "' does not exist in repository " + repository.getName());
+            }
         }
     }
 

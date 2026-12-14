@@ -27,9 +27,11 @@ import com.starrocks.common.AnalysisException;
 import com.starrocks.common.Pair;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.service.FrontendOptions;
+import com.starrocks.sql.ast.DropSnapshotStmt;
 import mockit.Mock;
 import mockit.MockUp;
 import mockit.Mocked;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -210,5 +212,41 @@ public class AnalyzeDropSnapshotTest {
         analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT='backup1';");
         analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'backup1' ;");
         analyzeSuccess("DROP SNAPSHOT ON `repo`  WHERE  SNAPSHOT  =  'backup1'  ;");
+    }
+
+    @Test
+    public void testDropSnapshotAndCombinations() {
+        String ts1 = "2024-01-01-00-00-00";
+        String ts2 = "2024-06-30-23-59-59";
+        // a name and one bound: the name is dropped only if its timestamp is within the bound
+        DropSnapshotStmt stmt = (DropSnapshotStmt) analyzeSuccess(
+                "DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'backup1' AND TIMESTAMP <= '" + ts1 + "';");
+        Assertions.assertEquals("backup1", stmt.getSnapshotName());
+        Assertions.assertNull(stmt.getMinTimestamp());
+        Assertions.assertEquals(ts1, stmt.getMaxTimestamp());
+        stmt = (DropSnapshotStmt) analyzeSuccess(
+                "DROP SNAPSHOT ON `repo` WHERE TIMESTAMP >= '" + ts1 + "' AND SNAPSHOT = 'backup1';");
+        Assertions.assertEquals("backup1", stmt.getSnapshotName());
+        Assertions.assertEquals(ts1, stmt.getMinTimestamp());
+        Assertions.assertNull(stmt.getMaxTimestamp());
+
+        // a lower and an upper bound, in either order: the snapshots between them
+        for (String where : List.of("TIMESTAMP >= '" + ts1 + "' AND TIMESTAMP <= '" + ts2 + "'",
+                "TIMESTAMP <= '" + ts2 + "' AND TIMESTAMP >= '" + ts1 + "'")) {
+            stmt = (DropSnapshotStmt) analyzeSuccess("DROP SNAPSHOT ON `repo` WHERE " + where + ";");
+            Assertions.assertNull(stmt.getSnapshotName());
+            Assertions.assertEquals(ts1, stmt.getMinTimestamp());
+            Assertions.assertEquals(ts2, stmt.getMaxTimestamp());
+        }
+
+        // two names, or the same bound twice
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT = 'backup1' AND SNAPSHOT = 'backup2';");
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP <= '" + ts1 + "' AND TIMESTAMP <= '" + ts2 + "';");
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE TIMESTAMP >= '" + ts1 + "' AND TIMESTAMP >= '" + ts2 + "';");
+    }
+
+    @Test
+    public void testDropSnapshotNotIn() {
+        analyzeFail("DROP SNAPSHOT ON `repo` WHERE SNAPSHOT NOT IN ('backup1', 'backup2');");
     }
 }
