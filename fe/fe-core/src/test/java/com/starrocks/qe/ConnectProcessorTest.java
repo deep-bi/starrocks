@@ -544,7 +544,9 @@ public class ConnectProcessorTest extends DDLTestBase {
         ConnectProcessor processor = new ConnectProcessor(ctx);
         processor.processOnce();
         Assertions.assertEquals(MysqlCommand.COM_CHANGE_USER, myContext.getCommand());
-        Assertions.assertTrue(myContext.getState().toResponsePacket() instanceof MysqlOkPacket);
+        // the packet names a user that does not exist
+        Assertions.assertTrue(myContext.getState().toResponsePacket() instanceof MysqlErrPacket);
+        Assertions.assertEquals(ErrorCode.ERR_AUTHENTICATION_FAIL, myContext.getState().getErrorCode());
         Assertions.assertFalse(myContext.isKilled());
     }
 
@@ -601,16 +603,15 @@ public class ConnectProcessorTest extends DDLTestBase {
         Assertions.assertTrue(ctx.getWarnings().isEmpty());
     }
 
-    // A rejected COM_CHANGE_USER is answered by MysqlProto.changeUser itself and returns before
-    // resetConnectionSession() runs, so the error the client just received has to be recorded on
-    // the way out of handleChangeUser.
+    // A rejected COM_CHANGE_USER leaves its error on the state and returns before
+    // resetConnectionSession() runs, so the error the client is about to receive has to be recorded
+    // on the way out of handleChangeUser.
     @Test
     public void testChangeUserFailureReplacesSessionWarnings() throws IOException {
         new MockUp<MysqlProto>() {
             @Mock
             public boolean changeUser(ConnectContext context, ByteBuffer buffer) {
-                // Mirrors the real rejection paths: MysqlProto leaves the error on the state and
-                // answers the client itself.
+                // Mirrors the real rejection paths: MysqlProto leaves the error on the state.
                 context.getState().setError("Unknown database(no_such_db)");
                 return false;
             }

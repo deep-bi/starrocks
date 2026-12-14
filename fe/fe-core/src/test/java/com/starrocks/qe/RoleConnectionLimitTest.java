@@ -34,7 +34,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Role-based connection limits as ConnectScheduler applies them to the connections it registers.
@@ -189,6 +191,44 @@ public class RoleConnectionLimitTest {
         Assertions.assertFalse(scheduler.onUserChanged(ctx, "rcl_user2", "rcl_user1").first);
         Assertions.assertEquals(0, scheduler.getRoleConnectionManager().getCurrentConnection(LIMITED_ROLE));
         Assertions.assertNull(scheduler.getUserConnectionMap().get("rcl_user1"));
+    }
+
+    // a connection can close while a switch to another user is checked, once its context names that user
+    @Test
+    public void testClosedConnectionReleasesTheUserItIsCountedAgainst() {
+        ConnectScheduler scheduler = newScheduler();
+        ConnectContext switching = authenticate(newConnection("rcl_user1"), Set.of());
+        Assertions.assertTrue(scheduler.registerConnection(switching).first);
+        ConnectContext other = authenticate(newConnection("rcl_user2"), Set.of());
+        Assertions.assertTrue(scheduler.registerConnection(other).first);
+
+        switching.setQualifiedUser("rcl_user2");
+        scheduler.unregisterConnection(switching);
+        Assertions.assertNull(scheduler.getUserConnectionMap().get("rcl_user1"));
+        Assertions.assertEquals(1, scheduler.getUserConnectionMap().get("rcl_user2").get());
+    }
+
+    // another thread can rename a context while it registers: here each read of its user names the other one, and
+    // the connection is released for the user it was charged to
+    @Test
+    public void testRenameDuringRegistrationReleasesTheUserItWasCharged() {
+        ConnectScheduler scheduler = newScheduler();
+        ConnectContext renamed = new ConnectContext() {
+            private int reads;
+
+            @Override
+            public String getQualifiedUser() {
+                return reads++ % 2 == 0 ? "rcl_user1" : "rcl_user2";
+            }
+        };
+        renamed.setGlobalStateMgr(GlobalStateMgr.getCurrentState());
+        renamed.setConnectionId(connectionId++);
+        Assertions.assertTrue(scheduler.registerConnection(renamed).first);
+        Assertions.assertEquals(List.of(1),
+                scheduler.getUserConnectionMap().values().stream().map(AtomicInteger::get).toList());
+
+        scheduler.unregisterConnection(renamed);
+        Assertions.assertEquals(Map.of(), scheduler.getUserConnectionMap());
     }
 
     // roles granted to the user's external groups are active in the session, so they are counted too
