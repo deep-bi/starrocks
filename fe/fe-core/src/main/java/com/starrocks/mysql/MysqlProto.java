@@ -60,6 +60,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 // MySQL protocol util
@@ -170,14 +171,7 @@ public class MysqlProto {
             AuthenticationHandler.authenticate(context, authPacket.getUser(), context.getMysqlChannel().getRemoteIp(),
                     authPacket.getAuthResponse());
         } catch (AuthenticationException e) {
-            if (e.getErrorCode() == null) {
-                context.getState().setErrorCode(ErrorCode.ERR_AUTHENTICATION_FAIL);
-                context.getState().setError(e.getMessage());
-            } else {
-                context.getState().setErrorCode(e.getErrorCode());
-                context.getState().setError(e.getMessage());
-            }
-
+            setAuthenticationError(context, e);
             sendResponsePacket(context);
             return new NegotiateResult(authPacket, NegotiateState.AUTHENTICATION_FAILED);
         }
@@ -217,43 +211,45 @@ public class MysqlProto {
         return authPacket;
     }
 
+    private static void setAuthenticationError(ConnectContext context, AuthenticationException e) {
+        context.getState().setErrorCode(e.getErrorCode() == null ? ErrorCode.ERR_AUTHENTICATION_FAIL : e.getErrorCode());
+        context.getState().setError(e.getMessage());
+    }
+
     /**
-     * Change user command use MySQL protocol
-     * Exception:
-     * IOException:
+     * Change user command use MySQL protocol. It sends no reply: the caller replies with the state, which holds the
+     * error when the switch fails. A failed switch puts the previous login back, see {@link LoginState}.
      */
-    public static boolean changeUser(ConnectContext context, ByteBuffer buffer) throws IOException {
+    public static boolean changeUser(ConnectContext context, ByteBuffer buffer) {
         // parse change user packet
         MysqlChangeUserPacket changeUserPacket = new MysqlChangeUserPacket(context.getCapability());
         if (!changeUserPacket.readFrom(buffer)) {
-            ErrorReport.report(ErrorCode.ERR_NOT_SUPPORTED_AUTH_MODE);
-            sendResponsePacket(context);
-            // reconstruct serializer with context capability
-            context.getSerializer().setCapability(context.getCapability());
+            context.getState().setErrorCode(ErrorCode.ERR_NOT_SUPPORTED_AUTH_MODE);
+            context.getState().setError(ErrorCode.ERR_NOT_SUPPORTED_AUTH_MODE.formatErrorMsg());
             return false;
         }
-        // save previous user login info
-        UserIdentity previousUserIdentity = context.getCurrentUserIdentity();
-        Set<Long> previousRoleIds = context.getCurrentRoleIds();
-        // privilege checks derive roles from the groups, so they are restored with the role ids
-        Set<String> previousGroups = context.getGroups();
-        String previousQualifiedUser = context.getQualifiedUser();
-        String previousResourceGroup = context.getSessionVariable().getResourceGroup();
-        String previousCatalog = context.getCurrentCatalog();
-        String previousDb = context.getDatabase();
-        // do authenticate again
+        // authentication writes the new user on the session before it can still be refused
+        LoginState previousLogin = LoginState.of(context);
+        boolean switched = false;
+        try {
+            switched = switchUser(context, changeUserPacket, previousLogin.qualifiedUser());
+        } finally {
+            if (!switched) {
+                previousLogin.restore(context);
+            }
+        }
+        return switched;
+    }
 
+    private static boolean switchUser(ConnectContext context, MysqlChangeUserPacket changeUserPacket,
+                                      String previousQualifiedUser) {
         try {
             AuthenticationHandler.authenticate(context, changeUserPacket.getUser(), context.getMysqlChannel().getRemoteIp(),
                     changeUserPacket.getAuthResponse());
         } catch (AuthenticationException e) {
             LOG.warn("Command `Change user` failed, from [{}] to [{}]. ", previousQualifiedUser,
                     changeUserPacket.getUser());
-            sendResponsePacket(context);
-            // reconstruct serializer with context capability
-            context.getSerializer().setCapability(context.getCapability());
-            // recover from previous user login info
-            context.getSessionVariable().setResourceGroup(previousResourceGroup);
+            setAuthenticationError(context, e);
             return false;
         }
         // set database
@@ -267,17 +263,6 @@ public class MysqlProto {
                 if (!context.getState().isError()) {
                     context.getState().setError(e.getMessage());
                 }
-                sendResponsePacket(context);
-                // reconstruct serializer with context capability
-                context.getSerializer().setCapability(context.getCapability());
-                context.setCurrentCatalog(previousCatalog);
-                context.setDatabase(previousDb);
-                // recover from previous user login info
-                context.getSessionVariable().setResourceGroup(previousResourceGroup);
-                context.setCurrentUserIdentity(previousUserIdentity);
-                context.setCurrentRoleIds(previousRoleIds);
-                context.setGroups(previousGroups);
-                context.setQualifiedUser(previousQualifiedUser);
                 return false;
             }
         }
@@ -287,21 +272,46 @@ public class MysqlProto {
         if (!userChangeResult.first) {
             context.getState().setErrorCode(ErrorCode.ERR_TOO_MANY_USER_CONNECTIONS);
             context.getState().setError(userChangeResult.second);
-            sendResponsePacket(context);
-            context.getSerializer().setCapability(context.getCapability());
-            context.getSessionVariable().setResourceGroup(previousResourceGroup);
-            context.setCurrentUserIdentity(previousUserIdentity);
-            context.setCurrentRoleIds(previousRoleIds);
-            context.setGroups(previousGroups);
-            context.setQualifiedUser(previousQualifiedUser);
-            context.setCurrentCatalog(previousCatalog);
-            context.setDatabase(previousDb);
             return false;
         }
 
         LOG.info("Command `Change user` succeeded, from [{}] to [{}]. ", previousQualifiedUser,
                 context.getQualifiedUser());
         return true;
+    }
+
+    /**
+     * The login fields that authenticating a user writes on the session, plus the resource group, catalog and
+     * database that the new user's properties or the packet may change. A failed COM_CHANGE_USER puts them back;
+     * other session variables set from the new user's properties stay.
+     */
+    private record LoginState(UserIdentity currentUserIdentity, String qualifiedUser, Set<Long> currentRoleIds,
+                              Set<String> groups, String distinguishedName, String securityIntegration,
+                              AuthenticationProvider authenticationProvider, String authToken, String resourceGroup,
+                              String catalog, String database) {
+        static LoginState of(ConnectContext context) {
+            return new LoginState(context.getCurrentUserIdentity(), context.getQualifiedUser(),
+                    context.getCurrentRoleIds(), context.getGroups(), context.getDistinguishedName(),
+                    context.getSecurityIntegration(), context.getAuthenticationProvider(), context.getAuthToken(),
+                    context.getSessionVariable().getResourceGroup(), context.getCurrentCatalog(),
+                    context.getDatabase());
+        }
+
+        void restore(ConnectContext context) {
+            context.setCurrentUserIdentity(currentUserIdentity);
+            context.setQualifiedUser(qualifiedUser);
+            context.setCurrentRoleIds(currentRoleIds);
+            context.setGroups(groups);
+            context.setDistinguishedName(distinguishedName);
+            context.setSecurityIntegration(securityIntegration);
+            context.setAuthenticationProvider(authenticationProvider);
+            context.setAuthToken(authToken);
+            context.getSessionVariable().setResourceGroup(resourceGroup);
+            if (!Objects.equals(catalog, context.getCurrentCatalog())) {
+                context.setCurrentCatalog(catalog);
+            }
+            context.setDatabase(database);
+        }
     }
 
     public static boolean isRemoteIPLocalhost(String remoteIP) {
