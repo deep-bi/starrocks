@@ -42,6 +42,7 @@ import com.starrocks.authentication.AuthenticationMgr;
 import com.starrocks.authorization.PrivilegeBuiltinConstants;
 import com.starrocks.catalog.InternalCatalog;
 import com.starrocks.common.Config;
+import com.starrocks.common.ErrorCode;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.jmockit.Deencapsulation;
 import com.starrocks.common.profile.Tracers;
@@ -519,7 +520,9 @@ public class ConnectProcessorTest extends DDLTestBase {
         ConnectProcessor processor = new ConnectProcessor(ctx);
         processor.processOnce();
         Assertions.assertEquals(MysqlCommand.COM_CHANGE_USER, myContext.getCommand());
-        Assertions.assertTrue(myContext.getState().toResponsePacket() instanceof MysqlOkPacket);
+        // the packet names a user that does not exist
+        Assertions.assertTrue(myContext.getState().toResponsePacket() instanceof MysqlErrPacket);
+        Assertions.assertEquals(ErrorCode.ERR_AUTHENTICATION_FAIL, myContext.getState().getErrorCode());
         Assertions.assertFalse(myContext.isKilled());
     }
 

@@ -650,18 +650,18 @@ public class ConnectionTest {
         Assertions.assertTrue(registerResult.first);
         Assertions.assertEquals(1, getUserConnCount(scheduler, userA));
 
-        // Test with non-existent old user (should still succeed)
+        // Test with an old user the connection is not counted against (should still succeed)
         Pair<Boolean, String> changeResult = scheduler.onUserChanged(ctx, "non_existent_user", userB);
         Assertions.assertTrue(changeResult.first);
         
-        // Verify new user counter is incremented, old user counter remains unchanged
-        // because the old user didn't exist in the counter map
-        Assertions.assertEquals(1, getUserConnCount(scheduler, userA)); // Still 1 because old user didn't exist
-        Assertions.assertEquals(1, getUserConnCount(scheduler, userB)); // New user counter incremented
-        Assertions.assertEquals(2, totalTrackedConnections(scheduler)); // Both users have connections
+        // The connection moves from the user it is counted against to the new user
+        Assertions.assertEquals(0, getUserConnCount(scheduler, userA));
+        Assertions.assertEquals(1, getUserConnCount(scheduler, userB));
+        Assertions.assertEquals(1, totalTrackedConnections(scheduler));
         Assertions.assertEquals(1, scheduler.getCurrentConnectionMap().size());
 
         scheduler.unregisterConnection(ctx);
+        Assertions.assertEquals(0, totalTrackedConnections(scheduler));
     }
 
     @Test

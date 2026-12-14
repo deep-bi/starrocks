@@ -14,15 +14,24 @@
 
 package com.starrocks.mysql;
 
+import com.starrocks.authentication.AuthenticationException;
 import com.starrocks.authentication.AuthenticationHandler;
 import com.starrocks.authentication.AuthenticationMgr;
+import com.starrocks.authentication.LDAPAuthProvider;
+import com.starrocks.authentication.SecurityIntegration;
+import com.starrocks.authentication.SimpleLDAPSecurityIntegration;
 import com.starrocks.authorization.AccessDeniedException;
+import com.starrocks.authorization.AuthorizationMgr;
 import com.starrocks.authorization.MockedLocalMetaStore;
 import com.starrocks.authorization.RBACMockedMetadataMgr;
+import com.starrocks.common.Config;
 import com.starrocks.common.ErrorCode;
+import com.starrocks.mysql.privilege.AuthPlugin;
 import com.starrocks.persist.EditLog;
 import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.ConnectProcessor;
 import com.starrocks.qe.ConnectScheduler;
+import com.starrocks.qe.QueryState;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.service.ExecuteEnv;
 import com.starrocks.sql.analyzer.Analyzer;
@@ -33,6 +42,7 @@ import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.utframe.UtFrameUtils;
 import mockit.Mock;
 import mockit.MockUp;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,8 +50,12 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -55,11 +69,30 @@ import static org.mockito.Mockito.spy;
  * authentication failures, database switching, and error recovery.
  */
 public class MysqlProtoChangeUserTest {
+    private static final String LDAP_SECURITY_INTEGRATION = "ldap_corp";
+    // the directory behind the security integration: user -> its only group, the password is "<user>_password"
+    private static final Map<String, String> DIRECTORY = Map.of("alice", "analysts", "bob", "guests", "carol", "analysts");
+    // roles granted to the directory groups
+    private static final Map<String, Long> GROUP_ROLES = Map.of("analysts", 9001L, "guests", 9002L);
+
     private ConnectContext context;
     private AuthenticationMgr authMgr;
+    private AuthenticationMgr savedAuthenticationMgr;
+    private EditLog savedEditLog;
+    private String[] savedAuthenticationChain;
+    // what the connection sent, and the packet it reads next
+    private final List<byte[]> sentPackets = new ArrayList<>();
+    private ByteBuffer packetToRead;
+    // runs once while a switch maps the new user's groups to roles, after authentication named that user on the session
+    private Runnable whileSwitching;
 
     @BeforeEach
     public void setUp() throws Exception {
+        savedAuthenticationMgr = GlobalStateMgr.getCurrentState().getAuthenticationMgr();
+        savedEditLog = GlobalStateMgr.getCurrentState().getEditLog();
+        savedAuthenticationChain = Config.authentication_chain;
+        AuthenticationHandler.invalidateRejectedCredentialCache();
+
         // Mock EditLog to prevent NullPointerException
         EditLog editLog = spy(new EditLog(null));
         doNothing().when(editLog).logEdit(anyShort(), any());
@@ -76,7 +109,14 @@ public class MysqlProtoChangeUserTest {
         new MockUp<MysqlChannel>() {
             @Mock
             public void sendAndFlush(ByteBuffer packet) throws IOException {
-                // Mock send operation - do nothing for testing
+                byte[] bytes = new byte[packet.remaining()];
+                packet.duplicate().get(bytes);
+                sentPackets.add(bytes);
+            }
+
+            @Mock
+            public ByteBuffer fetchOnePacket() {
+                return packetToRead;
             }
             
             @Mock
@@ -91,6 +131,14 @@ public class MysqlProtoChangeUserTest {
         
         // Create test users
         createTestUsers();
+    }
+
+    @AfterEach
+    public void tearDown() {
+        Config.authentication_chain = savedAuthenticationChain;
+        GlobalStateMgr.getCurrentState().setAuthenticationMgr(savedAuthenticationMgr);
+        GlobalStateMgr.getCurrentState().setEditLog(savedEditLog);
+        AuthenticationHandler.invalidateRejectedCredentialCache();
     }
 
     private void createTestUsers() throws Exception {
@@ -138,20 +186,15 @@ public class MysqlProtoChangeUserTest {
     public void testChangeUserAuthenticationFailure() throws IOException {
         // Create change user packet with wrong password
         ByteBuffer changeUserPacket = createChangeUserPacket("user1", "wrong_password", "new_db");
-        
-        // Save original user info for verification
-        String originalUser = context.getQualifiedUser();
-        String originalDb = context.getDatabase();
-        UserIdentity originalUserIdentity = context.getCurrentUserIdentity();
+        Map<String, Object> previousLogin = loginState(context);
         
         // Execute change user
         boolean result = MysqlProto.changeUser(context, changeUserPacket);
         
         // Verify failure and rollback
         Assertions.assertFalse(result, "Change user should fail with wrong password");
-        Assertions.assertEquals(originalUser, context.getQualifiedUser());
-        Assertions.assertEquals(originalDb, context.getDatabase());
-        Assertions.assertEquals(originalUserIdentity, context.getCurrentUserIdentity());
+        assertStateError(ErrorCode.ERR_AUTHENTICATION_FAIL);
+        Assertions.assertEquals(previousLogin, loginState(context));
     }
 
     /**
@@ -161,20 +204,15 @@ public class MysqlProtoChangeUserTest {
     public void testChangeUserNonExistentUser() throws IOException {
         // Create change user packet for non-existent user
         ByteBuffer changeUserPacket = createChangeUserPacket("nonexistent", "password", "new_db");
-        
-        // Save original user info for verification
-        String originalUser = context.getQualifiedUser();
-        String originalDb = context.getDatabase();
-        UserIdentity originalUserIdentity = context.getCurrentUserIdentity();
+        Map<String, Object> previousLogin = loginState(context);
         
         // Execute change user
         boolean result = MysqlProto.changeUser(context, changeUserPacket);
         
         // Verify failure and rollback
         Assertions.assertFalse(result, "Change user should fail for non-existent user");
-        Assertions.assertEquals(originalUser, context.getQualifiedUser());
-        Assertions.assertEquals(originalDb, context.getDatabase());
-        Assertions.assertEquals(originalUserIdentity, context.getCurrentUserIdentity());
+        assertStateError(ErrorCode.ERR_AUTHENTICATION_FAIL);
+        Assertions.assertEquals(previousLogin, loginState(context));
     }
 
     /**
@@ -454,6 +492,266 @@ public class MysqlProtoChangeUserTest {
                 return new HashSet<>(Set.of("analysts"));
             }
         };
+    }
+
+    /**
+     * A user that authenticates through a security integration but is in none of its permitted_groups is refused
+     * with one ERR packet. The session stays the previous user's, so it is still counted against that user when it
+     * closes.
+     */
+    @Test
+    public void testChangeUserRejectedByPermittedGroups() throws Exception {
+        ConnectScheduler scheduler = switchToSecurityIntegrationUser();
+        Map<String, Object> aliceLogin = loginState(context);
+
+        assertSingleError(runChangeUser("bob", "bob_password", null), ErrorCode.ERR_GROUP_ACCESS_DENY);
+        Assertions.assertEquals(aliceLogin, loginState(context));
+
+        scheduler.unregisterConnection(context);
+        Assertions.assertEquals(Map.of(), scheduler.getUserConnectionMap());
+    }
+
+    /**
+     * Every failed COM_CHANGE_USER gets exactly one ERR packet and leaves the login as it was.
+     */
+    @Test
+    public void testFailedChangeUserRepliesOnceAndKeepsTheSession() throws Exception {
+        ConnectScheduler scheduler = switchToSecurityIntegrationUser();
+        Map<String, Object> aliceLogin = loginState(context);
+
+        byte[] truncated = {(byte) MysqlCommand.COM_CHANGE_USER.getCommandCode()};
+        assertSingleError(runCommand(ByteBuffer.wrap(truncated)), ErrorCode.ERR_NOT_SUPPORTED_AUTH_MODE);
+        Assertions.assertEquals(aliceLogin, loginState(context));
+
+        assertSingleError(runChangeUser("user1", "wrong_password", null), ErrorCode.ERR_AUTHENTICATION_FAIL);
+        Assertions.assertEquals(aliceLogin, loginState(context));
+
+        // carol is let in, but her database does not exist
+        assertSingleError(runChangeUser("carol", "carol_password", "nonexistent_db"), ErrorCode.ERR_BAD_DB_ERROR);
+        Assertions.assertEquals(aliceLogin, loginState(context));
+
+        // carol is let in, but has no connection left
+        new MockUp<ConnectScheduler>() {
+            @Mock
+            public com.starrocks.common.Pair<Boolean, String> onUserChanged(
+                    ConnectContext context, String previousUser, String newUser) {
+                return new com.starrocks.common.Pair<>(false, "Too many connections");
+            }
+        };
+        assertSingleError(runChangeUser("carol", "carol_password", null), ErrorCode.ERR_TOO_MANY_USER_CONNECTIONS);
+        Assertions.assertEquals(aliceLogin, loginState(context));
+
+        scheduler.unregisterConnection(context);
+        Assertions.assertEquals(Map.of(), scheduler.getUserConnectionMap());
+    }
+
+    /**
+     * A field that runs past the end of the packet, or a NULL length, makes the packet malformed: it gets one ERR
+     * packet, and the connection goes on serving its user.
+     */
+    @Test
+    public void testMalformedFieldRepliesOnceAndKeepsTheConnection() throws Exception {
+        Map<String, Object> rootLogin = loginState(context);
+        byte command = (byte) MysqlCommand.COM_CHANGE_USER.getCommandCode();
+        List<byte[]> malformedPackets = List.of(
+                // a user name without its terminator
+                new byte[] {command, 'b', 'o', 'b'},
+                // an auth response that declares more bytes than the packet holds
+                new byte[] {command, 'b', 'o', 'b', 0, 20, 'x', 'y', 'z'},
+                // an auth response length of 2^31, and the NULL marker
+                new byte[] {command, 'b', 'o', 'b', 0, (byte) 0xfe, 0, 0, 0, (byte) 0x80, 0, 0, 0, 0},
+                new byte[] {command, 'b', 'o', 'b', 0, (byte) 0xfb});
+        byte[] ping = {(byte) MysqlCommand.COM_PING.getCommandCode()};
+        for (byte[] packet : malformedPackets) {
+            assertSingleError(runCommand(ByteBuffer.wrap(packet)), ErrorCode.ERR_NOT_SUPPORTED_AUTH_MODE);
+            Assertions.assertEquals(rootLogin, loginState(context));
+
+            List<byte[]> replies = runCommand(ByteBuffer.wrap(ping));
+            Assertions.assertEquals(1, replies.size());
+            Assertions.assertEquals((byte) 0x00, replies.get(0)[0], "OK packet");
+        }
+    }
+
+    /**
+     * The length of the auth response is read as a length-encoded integer, as earlier releases read it, so a response
+     * of more than 250 bytes framed that way authenticates. Up to 250 bytes, this form and the one-byte length that
+     * MySQL clients send are the same.
+     */
+    @Test
+    public void testLengthEncodedAuthResponseOver250BytesAuthenticates() throws Exception {
+        int[] lengths = {251, 256, 1000};
+        for (int length : lengths) {
+            CreateUserStmt createUser = (CreateUserStmt) SqlParser.parse("create user lenenc_" + length
+                    + " identified with mysql_native_password by '" + "p".repeat(length) + "'", 32).get(0);
+            Analyzer.analyze(createUser, context);
+            authMgr.createUser(createUser);
+        }
+        ConnectScheduler scheduler = new ConnectScheduler(1000);
+        new MockUp<ExecuteEnv>() {
+            @Mock
+            public ConnectScheduler getScheduler() {
+                return scheduler;
+            }
+        };
+        context.setConnectionId(1);
+        Assertions.assertTrue(scheduler.registerConnection(context).first);
+
+        for (int length : lengths) {
+            MysqlSerializer serializer = MysqlSerializer.newInstance();
+            serializer.writeInt1(MysqlCommand.COM_CHANGE_USER.getCommandCode());
+            serializer.writeNulTerminateString("lenenc_" + length);
+            serializer.writeVInt(length);
+            serializer.writeBytes("p".repeat(length).getBytes(StandardCharsets.UTF_8));
+            serializer.writeInt1(0); // no database
+            serializer.writeInt2(33);
+            serializer.writeNulTerminateString("");
+            List<byte[]> replies = runCommand(serializer.toByteBuffer());
+            Assertions.assertEquals(1, replies.size());
+            Assertions.assertEquals((byte) 0x00, replies.get(0)[0], "OK packet for a response of " + length + " bytes");
+            Assertions.assertEquals("lenenc_" + length, context.getQualifiedUser());
+        }
+    }
+
+    /**
+     * The connection closes while a switch to carol is under way, once authentication has named carol on the
+     * session: the slot it releases is alice's, and carol's other connection stays counted.
+     */
+    @Test
+    public void testConnectionClosedDuringASwitchReleasesThePreviousUser() throws Exception {
+        ConnectScheduler scheduler = switchToSecurityIntegrationUser();
+        ConnectContext carolsOtherConnection = new ConnectContext();
+        carolsOtherConnection.setGlobalStateMgr(GlobalStateMgr.getCurrentState());
+        carolsOtherConnection.setQualifiedUser("carol");
+        carolsOtherConnection.setConnectionId(2);
+        Assertions.assertTrue(scheduler.registerConnection(carolsOtherConnection).first);
+
+        whileSwitching = () -> scheduler.unregisterConnection(context);
+        runChangeUser("carol", "carol_password", null);
+
+        Assertions.assertEquals(Map.of("carol", 1), userConnections(scheduler));
+    }
+
+    /**
+     * Registers this connection with a scheduler, as the MySQL server does, and switches it from root to alice, a
+     * user of an LDAP security integration that lets the group analysts in. The session logged in with the client
+     * plugin of that integration, which a switch keeps.
+     */
+    private ConnectScheduler switchToSecurityIntegrationUser() throws Exception {
+        Map<String, String> properties = new HashMap<>();
+        properties.put(SecurityIntegration.SECURITY_INTEGRATION_PROPERTY_TYPE_KEY,
+                AuthPlugin.Server.AUTHENTICATION_LDAP_SIMPLE.name());
+        properties.put(SimpleLDAPSecurityIntegration.AUTHENTICATION_LDAP_SIMPLE_SERVER_HOST, "localhost");
+        properties.put(SimpleLDAPSecurityIntegration.AUTHENTICATION_LDAP_SIMPLE_SERVER_PORT, "389");
+        properties.put(SimpleLDAPSecurityIntegration.AUTHENTICATION_LDAP_SIMPLE_BIND_DN_PATTERN,
+                "uid=${USER},ou=People,dc=example,dc=com");
+        properties.put(SecurityIntegration.SECURITY_INTEGRATION_GROUP_ALLOWED_LOGIN, "analysts");
+        authMgr.replayCreateSecurityIntegration(LDAP_SECURITY_INTEGRATION, properties);
+        Config.authentication_chain = new String[] {"native", LDAP_SECURITY_INTEGRATION};
+
+        new MockUp<LDAPAuthProvider>() {
+            @Mock
+            public void authenticate(ConnectContext connectContext, UserIdentity userIdentity, byte[] authResponse)
+                    throws AuthenticationException {
+                String user = userIdentity.getUser();
+                if (!DIRECTORY.containsKey(user)
+                        || !new String(authResponse, StandardCharsets.UTF_8).equals(user + "_password")) {
+                    throw new AuthenticationException("invalid credentials");
+                }
+                // what the authentication providers write on the session: the LDAP DN and a JWT token
+                connectContext.setDistinguishedName("uid=" + user + ",ou=People,dc=example,dc=com");
+                connectContext.setAuthToken("token of " + user);
+            }
+        };
+        // the group providers find the user's group in the directory
+        new MockUp<AuthenticationHandler>() {
+            @Mock
+            public static Set<String> getGroups(UserIdentity userIdentity, String distinguishedName,
+                                                List<String> groupProviderList) {
+                String group = DIRECTORY.get(userIdentity.getUser());
+                return group == null ? new HashSet<>() : new HashSet<>(Set.of(group));
+            }
+        };
+        new MockUp<AuthorizationMgr>() {
+            @Mock
+            public Set<Long> getRoleIdListByGroup(String groupName) {
+                Runnable hook = whileSwitching;
+                whileSwitching = null;
+                if (hook != null) {
+                    hook.run();
+                }
+                Long roleId = GROUP_ROLES.get(groupName);
+                return roleId == null ? Set.of() : Set.of(roleId);
+            }
+        };
+
+        ConnectScheduler scheduler = new ConnectScheduler(1000);
+        new MockUp<ExecuteEnv>() {
+            @Mock
+            public ConnectScheduler getScheduler() {
+                return scheduler;
+            }
+        };
+        context.setConnectionId(1);
+        Assertions.assertTrue(scheduler.registerConnection(context).first);
+        context.setAuthPlugin(AuthPlugin.Client.MYSQL_CLEAR_PASSWORD.toString());
+
+        List<byte[]> replies = runChangeUser("alice", "alice_password", null);
+        Assertions.assertEquals(1, replies.size());
+        Assertions.assertEquals((byte) 0x00, replies.get(0)[0], "OK packet");
+        Assertions.assertEquals("alice", context.getQualifiedUser());
+        Assertions.assertEquals(Set.of(GROUP_ROLES.get("analysts")), context.getCurrentRoleIds());
+        context.getSessionVariable().setResourceGroup("rg_alice");
+        return scheduler;
+    }
+
+    // runs one command the way the connection's read loop does and returns the packets sent for it
+    private List<byte[]> runCommand(ByteBuffer packet) throws IOException {
+        sentPackets.clear();
+        packetToRead = packet;
+        new ConnectProcessor(context).processOnce();
+        return new ArrayList<>(sentPackets);
+    }
+
+    private List<byte[]> runChangeUser(String user, String password, String database) throws IOException {
+        return runCommand(createChangeUserPacket(user, password, database));
+    }
+
+    private static void assertSingleError(List<byte[]> replies, ErrorCode expected) {
+        Assertions.assertEquals(1, replies.size(), "packets sent for one command");
+        byte[] reply = replies.get(0);
+        Assertions.assertEquals((byte) 0xff, reply[0], "ERR packet");
+        Assertions.assertEquals(expected.getCode(), (reply[1] & 0xff) | (reply[2] & 0xff) << 8);
+    }
+
+    private static Map<String, Integer> userConnections(ConnectScheduler scheduler) {
+        Map<String, Integer> connections = new HashMap<>();
+        scheduler.getUserConnectionMap().forEach((user, count) -> connections.put(user, count.get()));
+        return connections;
+    }
+
+    private void assertStateError(ErrorCode expected) {
+        Assertions.assertEquals(QueryState.MysqlStateType.ERR, context.getState().getStateType());
+        Assertions.assertEquals(expected, context.getState().getErrorCode());
+    }
+
+    // everything a failed switch has to leave as it was
+    private static Map<String, Object> loginState(ConnectContext context) {
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("user identity", context.getCurrentUserIdentity());
+        state.put("qualified user", context.getQualifiedUser());
+        state.put("role ids", Set.copyOf(context.getCurrentRoleIds()));
+        state.put("groups", Set.copyOf(context.getGroups()));
+        state.put("distinguished name", context.getDistinguishedName());
+        state.put("security integration", context.getSecurityIntegration());
+        state.put("authentication provider", context.getAuthenticationProvider());
+        state.put("auth token", context.getAuthToken());
+        state.put("auth plugin", context.getAuthPlugin());
+        state.put("auth data salt", context.getAuthDataSalt());
+        state.put("bypass authorizer check", context.isBypassAuthorizerCheck());
+        state.put("catalog", context.getCurrentCatalog());
+        state.put("database", context.getDatabase());
+        state.put("resource group", context.getSessionVariable().getResourceGroup());
+        return state;
     }
 
     /**
