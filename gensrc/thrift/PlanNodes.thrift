@@ -343,6 +343,12 @@ struct TIcebergDeleteFile {
     2: optional Descriptors.THdfsFileFormat file_format
     3: optional Types.TIcebergFileContent file_content
     4: optional i64 length
+    // Fields 5 and 6 are used by upstream main (parquet_encryption_info, references_only_data_file); keep them free.
+    // Blob range for Iceberg v3 deletion vectors (file_format = PUFFIN, file_content = POSITION_DELETES).
+    // Byte length of the deletion-vector-v1 blob, including its length prefix and checksum.
+    7: optional i64 content_size_in_bytes
+    // Byte offset of the deletion-vector-v1 blob within its container.
+    8: optional i64 content_offset
 }
 
 struct TPaimonDeletionFile {
