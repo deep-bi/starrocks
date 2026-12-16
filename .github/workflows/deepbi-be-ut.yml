@@ -10,14 +10,44 @@ on:
         required: false
         type: boolean
         default: false
+  pull_request:
+    types: [opened]
+    paths:
+      - 'be/**'
+      # other inputs of the test build and run
+      - 'gensrc/**'
+      - 'env.sh'
+      - 'run-be-ut.sh'
+      - 'bin/common.sh'
+      - 'conf/be_test.conf'
+      - 'conf/asan_suppressions.conf'
+      - 'conf/type_checker_config.xml'
+      - 'conf/core-site.xml'
+      - 'conf/log4j2.properties'
+      # the Java modules on the BE tests' class path, and their parent pom
+      - 'java-extensions/pom.xml'
+      - 'java-extensions/java-utils/**'
+      - 'java-extensions/udf-extensions/**'
+      - 'java-extensions/hadoop-lib/**'
+      # the libevent and libserdes rebuild; the other libraries come prebuilt with the image
+      - 'rebuild-thirdparty.sh'
+      - 'thirdparty/vars.sh'
+      - 'thirdparty/build-thirdparty.sh'
+      - 'thirdparty/patches/libevent_on_free_cb.patch'
+      - 'thirdparty/patches/libserdes-7.3.1.patch'
+      - '.github/maven-settings.xml'
+      - '.github/workflows/deepbi-be-ut.yml'
+      - '.github/scripts/be-ut-runner.py'
+      - '.github/scripts/ci-log.sh'
+      - '.github/scripts/ci-log-view.py'
 
 permissions:
   contents: read
 
 concurrency:
-  # One run per branch: a new run cancels the one in progress. GitHub rejects queue: max together with
-  # cancel-in-progress.
-  group: deepbi-be-ut-${{ github.ref_name }}
+  # One run per branch: a new run cancels the one in progress. Pull request runs are keyed by their head branch, so a
+  # dispatch on that branch cancels them too. GitHub rejects queue: max together with cancel-in-progress.
+  group: deepbi-be-ut-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
