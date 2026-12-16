@@ -67,6 +67,9 @@ jobs:
           docker cp .github/scripts/ci-log-view.py "$CI_CONTAINER:/usr/local/bin/ci-log-view"
           docker cp .github/scripts/be-ut-runner.py "$CI_CONTAINER:/usr/local/bin/be-ut-runner"
           docker exec "$CI_CONTAINER" chmod 0755 /usr/local/bin/ci-log-view /usr/local/bin/be-ut-runner
+          # Every mvn call in the container reads it: Maven Central first, then Google's copy of Central.
+          docker exec "$CI_CONTAINER" mkdir -p /root/.m2
+          docker cp .github/maven-settings.xml "$CI_CONTAINER:/root/.m2/settings.xml"
 
           bash .github/scripts/ci-log.sh "$CI_DIR/reports/prepare.log" \
             docker exec -i --env BUILD_JOBS "$CI_CONTAINER" bash -ls <<'SETUP'
