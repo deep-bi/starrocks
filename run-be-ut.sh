@@ -543,7 +543,12 @@ do
     if [ ${DRY_RUN} -eq 0 ]; then
         file_name=${test_bin##*/}
         if [ -z $RUN_FILE ] || [ $file_name == $RUN_FILE ]; then
-            $test_bin $GTEST_OPTIONS --gtest_filter=${TEST_NAME}
+            if [ -x "${GTEST_PARALLEL}" ]; then
+                ${GTEST_PARALLEL} $test_bin --gtest_filter=${TEST_NAME} \
+                    --serialize_test_cases ${GTEST_PARALLEL_OPTIONS}
+            else
+                $test_bin $GTEST_OPTIONS --gtest_filter=${TEST_NAME}
+            fi
         fi
     fi
 done
