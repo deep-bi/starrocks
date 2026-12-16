@@ -15,9 +15,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: deepbi-be-ut-${{ github.ref }}
-  queue: max
-  cancel-in-progress: false
+  # One run per branch: a new run cancels the one in progress. GitHub rejects queue: max together with
+  # cancel-in-progress.
+  group: deepbi-be-ut-${{ github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   be-ut:
