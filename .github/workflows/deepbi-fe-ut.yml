@@ -23,9 +23,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: deepbi-fe-ut-${{ github.ref }}
-  queue: max
-  cancel-in-progress: false
+  # One run per branch: a new run cancels the one in progress. Pull request runs are keyed by their head branch, so a
+  # dispatch on that branch cancels them too. GitHub rejects queue: max together with cancel-in-progress.
+  group: deepbi-fe-ut-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   fe-ut:
