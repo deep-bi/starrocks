@@ -36,7 +36,13 @@ jobs:
         shell: bash
     env:
       MAVEN_OPTS: -Xmx2g
-      MAVEN_ARGS: --batch-mode --no-transfer-progress --fail-at-end
+      # Maven Central gets a single attempt per request: on an error, HTTP 429 included, Maven asks Google's copy
+      # of Central (.github/maven-settings.xml) at once instead of retrying Central three times over 30 s.
+      # Property names of Maven Resolver 1 (Maven 3.9) and 2 (Maven 3.10). Other repositories keep three retries.
+      MAVEN_ARGS: >-
+        --batch-mode --no-transfer-progress --fail-at-end
+        -Daether.connector.http.retryHandler.count.central=0
+        -Daether.transport.http.retryHandler.count.central=0
       THRIFT_VERSION: 0.24.0
       THRIFT_SHA256: e0fa5839a4c5c1d631b0931cf2c554ebbfa4e2fee3a9fb3ffd4f82ce4396c6e4
       # On runners hosted on AWS the AWS SDK finds a region by itself, and tests that expect none fail.
