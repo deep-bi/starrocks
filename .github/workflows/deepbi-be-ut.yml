@@ -1,0 +1,170 @@
+name: DeepBI BE Unit Tests
+
+# Builds and runs the BE unit tests of this branch on a GitHub-hosted runner (4 vCPU, 16 GB, 6 h per job).
+# No release package and no smoke test: the release build runs those.
+on:
+  workflow_dispatch:
+    inputs:
+      full_logs:
+        description: Show every line of the prepare and BE test steps in the job log (the report artifact has them either way)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deepbi-be-ut-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  be-ut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The dev-env image of the upstream release this branch is based on.
+      BUILD_IMAGE: starrocks/dev-env-ubuntu:3.5.21
+      # Compile jobs. On 4.1.8 single files needed up to 5.3 GiB with -g1; links run one at a time (see CUSTOM_CMAKE).
+      BUILD_JOBS: '3'
+      # env.sh takes the cmake command from CUSTOM_CMAKE and run-be-ut.sh runs it unquoted, so it can carry options.
+      # -g1 comes after the ASAN build type's -ggdb3 and wins: function names and line tables only, so ASAN reports
+      # keep file:line with less compile and link memory. flock as linker launcher runs one link at a time.
+      CUSTOM_CMAKE: cmake -DCMAKE_CXX_FLAGS_ASAN=-g1 -DCMAKE_CXX_LINKER_LAUNCHER=flock;/tmp/be-ut-link.lock
+      CI_CONTAINER: deepbi-be-ut-${{ github.run_id }}-${{ github.run_attempt }}
+      # ci-log.sh keeps the whole output of a long step in the report and shows a short view in the job log.
+      # With full_logs, or on a re-run with debug logging, the job log shows the whole output.
+      CI_FULL_LOGS: ${{ inputs.full_logs && '1' || '0' }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up the report directory
+        id: init
+        run: |
+          echo "CI_DIR=$RUNNER_TEMP/be-ut" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/be-ut/reports"
+
+      - name: Prepare the build container
+        id: prepare
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          df -h .
+          free -h
+          docker run --detach --rm --init --pull=always --platform linux/amd64 \
+            --name "$CI_CONTAINER" --entrypoint /bin/bash \
+            --ulimit nofile=65535:65535 \
+            --env STARROCKS_GCC_HOME=/usr --env GIT_TERMINAL_PROMPT=0 \
+            --volume "$GITHUB_WORKSPACE:/workspace/starrocks" \
+            "$BUILD_IMAGE" -c 'exec sleep 6h' | tee "$CI_DIR/reports/container.log"
+          docker cp .github/scripts/ci-log-view.py "$CI_CONTAINER:/usr/local/bin/ci-log-view"
+          docker cp .github/scripts/be-ut-runner.py "$CI_CONTAINER:/usr/local/bin/be-ut-runner"
+          docker exec "$CI_CONTAINER" chmod 0755 /usr/local/bin/ci-log-view /usr/local/bin/be-ut-runner
+
+          bash .github/scripts/ci-log.sh "$CI_DIR/reports/prepare.log" \
+            docker exec -i --env BUILD_JOBS "$CI_CONTAINER" bash -ls <<'SETUP'
+          set -euo pipefail
+          cd /workspace/starrocks
+          # Prime the image's Maven 3.6 local repository before run-be-ut.sh builds the Java extensions in parallel.
+          for attempt in 1 2 3; do
+            if (cd java-extensions && mvn --batch-mode package -DskipTests -T 1); then
+              break
+            fi
+            (( attempt < 3 )) || exit 1
+            sleep "$((attempt * 15))"
+          done
+          # The custom libevent and libserdes builds this branch needs.
+          PARALLEL="$BUILD_JOBS" bash ./rebuild-thirdparty.sh all < /dev/null
+          # run-be-ut.sh compiles the generated sources but does not generate them. No -j, as in build.sh.
+          make -C gensrc
+          SETUP
+
+      - name: Build and run BE unit tests
+        id: be
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 320
+        run: |
+          # run-be-ut.sh hands each gtest binary to the runner named by GTEST_PARALLEL. After a failure,
+          # crash or hang the runner reruns that test first in a fresh process and goes on from there.
+          # CCACHE_DISABLE: the cache would start empty on every run, so it would only cost time and disk.
+          # AWS_EC2_METADATA_DISABLED: as in the FE workflow, keep the AWS SDK off the runner's metadata service.
+          tests=0
+          bash .github/scripts/ci-log.sh "$CI_DIR/reports/be-tests.log" \
+            docker exec --workdir /workspace/starrocks --env BUILD_JOBS --env CUSTOM_CMAKE \
+            --env CCACHE_DISABLE=1 --env AWS_EC2_METADATA_DISABLED=true \
+            --env GTEST_PARALLEL=/usr/local/bin/be-ut-runner \
+            --env GTEST_PARALLEL_OPTIONS=--results-dir=/workspace/be-ut-results \
+            "$CI_CONTAINER" bash -lc './run-be-ut.sh --enable-shared-data -j "$BUILD_JOBS"' || tests=$?
+          summary=0
+          docker exec "$CI_CONTAINER" /usr/local/bin/be-ut-runner --report /workspace/be-ut-results \
+            --expect starrocks_test > "$CI_DIR/reports/be-ut-summary.txt" || summary=$?
+          cat "$CI_DIR/reports/be-ut-summary.txt"
+          echo "run-be-ut.sh exit code: $tests; test summary exit code: $summary"
+          (( tests == 0 && summary == 0 ))
+
+      - name: Show the end of a stopped step
+        if: ${{ always() && steps.init.outcome == 'success' }}
+        run: |
+          # A step stopped by a cancel or a timeout leaves "running" in its log's status file.
+          if [[ "$CI_FULL_LOGS" == 1 || "${RUNNER_DEBUG:-0}" == 1 ]]; then
+            exit 0
+          fi
+          shopt -s nullglob
+          for status in "$CI_DIR"/reports/*.log.status; do
+            if [[ "$(< "$status")" == running ]]; then
+              log=${status%.status}
+              echo "${log##*/}: its step was stopped; the last 4000 lines of its output follow."
+              tail -n 4000 "$log"
+            fi
+          done
+
+      - name: Collect the BE test results
+        if: ${{ always() && steps.be.outcome != '' && steps.be.outcome != 'skipped' }}
+        run: |
+          df -h .
+          if ! docker exec "$CI_CONTAINER" test -d /workspace/be-ut-results; then
+            exit 0
+          fi
+          if [[ ! -s "$CI_DIR/reports/be-ut-summary.txt" ]]; then
+            # The test step was stopped, for example by its timeout: summarize what ran.
+            docker exec "$CI_CONTAINER" /usr/local/bin/be-ut-runner --report /workspace/be-ut-results \
+              > "$CI_DIR/reports/be-ut-summary.txt" || true
+          fi
+          docker cp "$CI_CONTAINER:/workspace/be-ut-results" "$CI_DIR/reports/be-ut-results"
+
+      - name: Write the run report
+        if: ${{ always() && steps.init.outcome == 'success' }}
+        env:
+          PREPARE_RESULT: ${{ steps.prepare.outcome }}
+          BE_RESULT: ${{ steps.be.outcome }}
+        run: |
+          {
+            printf '## DeepBI BE unit tests\n\n'
+            printf 'Commit: `%s`\n\nBuild image: `%s`\n\n' "$GITHUB_SHA" "$BUILD_IMAGE"
+            printf '| Step | Result |\n| --- | --- |\n'
+            printf '| %s | %s |\n' \
+              'Build container preparation' "${PREPARE_RESULT:-skipped}" \
+              'BE unit test build and run' "${BE_RESULT:-skipped}"
+            if [[ -s "$CI_DIR/reports/be-ut-summary.txt" ]]; then
+              printf '\n### BE unit tests\n\n```text\n'
+              head -c 400000 "$CI_DIR/reports/be-ut-summary.txt"
+              printf '\n```\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$GITHUB_STEP_SUMMARY" "$CI_DIR/reports/summary.md"
+
+      - name: Upload the report and logs
+        if: ${{ always() && steps.init.outcome == 'success' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: be-ut-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.CI_DIR }}/reports/
+          if-no-files-found: error
+          retention-days: 14
