@@ -3,6 +3,20 @@ name: DeepBI FE Unit Tests
 on:
   workflow_dispatch:
   workflow_call:
+  pull_request:
+    types: [opened]
+    paths:
+      - 'fe/**'
+      - 'java-extensions/**'
+      - 'extensions/**'
+      # other inputs of the test run
+      - 'gensrc/**'
+      - 'env.sh'
+      - 'run-fe-ut.sh'
+      - 'run-java-exts-ut.sh'
+      - '.github/workflows/deepbi-fe-ut.yml'
+      - '.github/scripts/check_ut_reports.py'
+      - '.github/scripts/ut_report.py'
 
 permissions:
   contents: read
