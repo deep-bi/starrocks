@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -51,6 +52,39 @@ public class DeleteFileIndexTest {
             assertArrayEquals(new DeleteFile[0], index.forDataFile(3, unrelated));
             assertThrows(ValidationException.class, () -> index.forDataFile(4, first));
         }
+    }
+
+    @Test
+    public void testEqualityDeletesAndDeletionVectorsAreAssociatedWithTheirOwnDataFiles() {
+        PartitionSpec spec = PartitionSpec.unpartitioned();
+        DataFile first = DataFiles.builder(spec).withPath("/data-a.parquet")
+                .withFileSizeInBytes(100).withRecordCount(10).build();
+        DataFile second = DataFiles.builder(spec).withPath("/data-b.parquet")
+                .withFileSizeInBytes(100).withRecordCount(10).build();
+        DataFile unrelated = DataFiles.builder(spec).withPath("/data-c.parquet")
+                .withFileSizeInBytes(100).withRecordCount(10).build();
+        DeleteFile firstDV = deletionVector(first.location(), 4L);
+        DeleteFile secondDV = deletionVector(second.location(), 44L);
+        DeleteFile equalityDelete = equalityDelete("/eq-deletes.parquet");
+
+        DeleteFileIndex index = DeleteFileIndex.builderFor(List.of(firstDV, secondDV, equalityDelete))
+                .specsById(Map.of(spec.specId(), spec)).build();
+
+        // The equality delete applies to every older data file of its (unpartitioned) scope. A deletion vector
+        // applies only to the data file it references.
+        assertEquals(Set.of(equalityDelete, firstDV), Set.of(index.forDataFile(2, first)));
+        assertEquals(Set.of(equalityDelete, secondDV), Set.of(index.forDataFile(2, second)));
+        assertEquals(Set.of(equalityDelete), Set.of(index.forDataFile(2, unrelated)));
+    }
+
+    private DeleteFile equalityDelete(String path) {
+        DeleteFile file = mock(DeleteFile.class);
+        when(file.content()).thenReturn(FileContent.EQUALITY_DELETES);
+        when(file.format()).thenReturn(FileFormat.PARQUET);
+        when(file.path()).thenReturn(path);
+        when(file.equalityFieldIds()).thenReturn(List.of(1));
+        when(file.dataSequenceNumber()).thenReturn(3L);
+        return DeleteFileWrapper.wrap(file);
     }
 
     private DeleteFile deletionVector(String dataPath, long offset) {

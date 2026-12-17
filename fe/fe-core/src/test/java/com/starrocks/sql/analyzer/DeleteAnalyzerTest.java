@@ -34,7 +34,6 @@ import static com.starrocks.sql.plan.ConnectorPlanTestBase.newFolder;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,15 +68,18 @@ public class DeleteAnalyzerTest {
     }
 
     @Test
-    public void testIcebergV3DeleteFailsBeforeBuildingQuery() {
-        String sql = "DELETE FROM iceberg0.unpartitioned_db.t0 WHERE id = 1";
-        DeleteStmt deleteStmt = (DeleteStmt) SqlParser.parse(
-                sql, connectContext.getSessionVariable().getSqlMode()).get(0);
+    public void testIcebergV3DeletePassesAnalysis() {
+        // The v3 restriction on row-level DELETE is applied by the planner, because partition and whole-file deletes
+        // still work on v3 tables.
+        for (String table : new String[] {"unpartitioned_db.t0", "partitioned_db.t1"}) {
+            String sql = "DELETE FROM iceberg0." + table + " WHERE id = 1";
+            DeleteStmt deleteStmt = (DeleteStmt) SqlParser.parse(
+                    sql, connectContext.getSessionVariable().getSqlMode()).get(0);
 
-        SemanticException exception = assertThrows(SemanticException.class,
-                () -> DeleteAnalyzer.analyze(deleteStmt, connectContext));
-        assertTrue(exception.getMessage().contains("writing deletion vectors is not supported"));
-        assertNull(deleteStmt.getQueryStatement());
+            assertDoesNotThrow(() -> DeleteAnalyzer.analyze(deleteStmt, connectContext), sql);
+            assertTrue(deleteStmt.getTable() instanceof IcebergTable);
+            assertNotNull(deleteStmt.getQueryStatement(), sql);
+        }
     }
 
     @Test

@@ -17,6 +17,7 @@ package com.starrocks.connector.iceberg;
 import com.google.common.collect.Lists;
 import com.starrocks.catalog.Column;
 import com.starrocks.catalog.IcebergTable;
+import com.starrocks.common.Config;
 import com.starrocks.connector.RemoteFileInfoDefaultSource;
 import com.starrocks.connector.exception.StarRocksConnectorException;
 import com.starrocks.planner.PartitionIdGenerator;
@@ -25,6 +26,7 @@ import com.starrocks.planner.SlotId;
 import com.starrocks.planner.TupleDescriptor;
 import com.starrocks.planner.TupleId;
 import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.SessionVariable;
 import com.starrocks.thrift.THdfsFileFormat;
 import com.starrocks.thrift.THdfsScanRange;
 import com.starrocks.thrift.TIcebergDeleteFile;
@@ -39,6 +41,7 @@ import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.ContentFileUtil;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -66,6 +69,7 @@ import static org.mockito.Mockito.when;
 public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
 
     private TupleDescriptor tupleDescriptor;
+    private boolean savedDvWithoutSession;
 
     @BeforeEach
     public void setUp() {
@@ -81,6 +85,23 @@ public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
 
         tupleDescriptor.addSlot(idSlot);
         tupleDescriptor.addSlot(dataSlot);
+
+        // Deletion vector reads are off by default. Most tests here need them, so they start with a session that
+        // enables them. Tests of the flags build their own context.
+        savedDvWithoutSession = Config.enable_iceberg_v3_deletion_vector_without_session;
+        newSession(true);
+    }
+
+    @AfterEach
+    public void tearDown() {
+        ConnectContext.remove();
+        Config.enable_iceberg_v3_deletion_vector_without_session = savedDvWithoutSession;
+    }
+
+    private static void newSession(boolean dvEnabled) {
+        ConnectContext ctx = new ConnectContext();
+        ctx.getSessionVariable().setEnableIcebergV3DeletionVector(dvEnabled);
+        ctx.setThreadLocalInfo();
     }
 
     // ========== 1. Deletion Vectors ==========
@@ -223,6 +244,106 @@ public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
             Assertions.assertTrue(hasDvMessage, "Expected DV error message, got: " + ex.getMessage());
         } finally {
             ConnectContext.remove();
+        }
+    }
+
+    @Test
+    public void testDeletionVectorFlagsDefaultToFalse() {
+        Assertions.assertFalse(new SessionVariable().enableIcebergV3DeletionVector());
+        // The default is false unless a test or an operator changed it; savedDvWithoutSession is the value at start.
+        Assertions.assertFalse(savedDvWithoutSession);
+    }
+
+    @Test
+    public void testDeletionVectorWithSessionFollowsSessionVariableAndIgnoresFeConfig() {
+        for (boolean sessionFlag : new boolean[] {false, true}) {
+            for (boolean feFlag : new boolean[] {false, true}) {
+                newSession(sessionFlag);
+                Config.enable_iceberg_v3_deletion_vector_without_session = feFlag;
+                FileScanTask task = mockDataFileTaskWithDV();
+                IcebergConnectorScanRangeSource source = newScanRangeSource();
+                String combination = "session=" + sessionFlag + ", fe config=" + feFlag;
+                if (sessionFlag) {
+                    Assertions.assertEquals(1, source.toScanRanges(task).size(), combination);
+                } else {
+                    StarRocksConnectorException ex = Assertions.assertThrows(StarRocksConnectorException.class,
+                            () -> source.toScanRanges(task), combination);
+                    Assertions.assertTrue(ex.getMessage().contains("enable_iceberg_v3_deletion_vector"), combination);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testDeletionVectorWithoutSessionFollowsFeConfig() {
+        ConnectContext.remove();
+
+        Config.enable_iceberg_v3_deletion_vector_without_session = false;
+        FileScanTask disabledTask = mockDataFileTaskWithDV();
+        IcebergConnectorScanRangeSource disabledSource = newScanRangeSource();
+        StarRocksConnectorException ex = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> disabledSource.toScanRanges(disabledTask));
+        Assertions.assertTrue(ex.getMessage().contains("enable_iceberg_v3_deletion_vector"));
+
+        Config.enable_iceberg_v3_deletion_vector_without_session = true;
+        Assertions.assertEquals(1, newScanRangeSource().toScanRanges(mockDataFileTaskWithDV()).size());
+    }
+
+    @Test
+    public void testDisabledDeletionVectorsDoNotAffectOtherDeletesOrTablesWithoutDVs() {
+        newSession(false);
+        Config.enable_iceberg_v3_deletion_vector_without_session = false;
+
+        // A v3 table without deletion vectors and a v2 table without deletes.
+        FileScanTask noDeletes = mock(FileScanTask.class);
+        when(noDeletes.file()).thenReturn(FILE_A);
+        when(noDeletes.deletes()).thenReturn(Lists.newArrayList());
+        when(noDeletes.spec()).thenReturn(SPEC_A);
+        when(noDeletes.partition()).thenReturn(FILE_A.partition());
+        List<TScanRangeLocations> plainRanges = newScanRangeSource().toScanRanges(noDeletes);
+        Assertions.assertEquals(1, plainRanges.size());
+        Assertions.assertFalse(plainRanges.get(0).getScan_range().getHdfs_scan_range().isSetDelete_files());
+
+        // v2 position deletes (Parquet and ORC) and equality deletes.
+        DeleteFile parquetPosDelete = FileMetadata.deleteFileBuilder(SPEC_A)
+                .ofPositionDeletes()
+                .withPath("/path/to/pos-deletes.parquet")
+                .withFormat(FileFormat.PARQUET)
+                .withFileSizeInBytes(10)
+                .withPartitionPath("data_bucket=0")
+                .withRecordCount(1)
+                .build();
+        DeleteFile orcPosDelete = FileMetadata.deleteFileBuilder(SPEC_A)
+                .ofPositionDeletes()
+                .withPath("/path/to/pos-deletes.orc")
+                .withFormat(FileFormat.ORC)
+                .withFileSizeInBytes(10)
+                .withPartitionPath("data_bucket=0")
+                .withRecordCount(1)
+                .build();
+        DeleteFile eqDelete = FileMetadata.deleteFileBuilder(SPEC_A)
+                .ofEqualityDeletes(1)
+                .withPath("/path/to/eq-deletes.parquet")
+                .withFormat(FileFormat.PARQUET)
+                .withFileSizeInBytes(10)
+                .withPartitionPath("data_bucket=0")
+                .withRecordCount(1)
+                .build();
+        FileScanTask withDeletes = mock(FileScanTask.class);
+        when(withDeletes.file()).thenReturn(FILE_A);
+        when(withDeletes.deletes()).thenReturn(Lists.newArrayList(parquetPosDelete, orcPosDelete, eqDelete));
+        when(withDeletes.spec()).thenReturn(SPEC_A);
+        when(withDeletes.partition()).thenReturn(FILE_A.partition());
+
+        List<TScanRangeLocations> ranges = newScanRangeSource().toScanRanges(withDeletes);
+        Assertions.assertEquals(1, ranges.size());
+        List<TIcebergDeleteFile> deleteFiles = ranges.get(0).getScan_range().getHdfs_scan_range().getDelete_files();
+        // Equality deletes are read by a separate delete scan, so only the two position deletes appear here.
+        Assertions.assertEquals(2, deleteFiles.size());
+        Assertions.assertEquals(THdfsFileFormat.PARQUET, deleteFiles.get(0).getFile_format());
+        Assertions.assertEquals(THdfsFileFormat.ORC, deleteFiles.get(1).getFile_format());
+        for (TIcebergDeleteFile deleteFile : deleteFiles) {
+            Assertions.assertNotEquals(THdfsFileFormat.PUFFIN, deleteFile.getFile_format());
         }
     }
 

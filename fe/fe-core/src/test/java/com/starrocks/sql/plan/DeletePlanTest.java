@@ -14,6 +14,8 @@
 
 package com.starrocks.sql.plan;
 
+import com.starrocks.catalog.Table;
+import com.starrocks.common.Config;
 import com.starrocks.common.util.UUIDUtil;
 import com.starrocks.connector.iceberg.MockIcebergMetadata;
 import com.starrocks.planner.IcebergScanNode;
@@ -28,6 +30,7 @@ import com.starrocks.qe.scheduler.dag.FragmentInstance;
 import com.starrocks.sql.StatementPlanner;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.optimizer.dump.QueryDumpInfo;
+import com.starrocks.sql.optimizer.operator.scalar.ScalarOperator;
 import com.starrocks.thrift.TExplainLevel;
 import com.starrocks.thrift.TPartitionType;
 import mockit.Mock;
@@ -94,6 +97,71 @@ public class DeletePlanTest extends PlanTestBase {
             assertFalse(execPlan.getFragments().isEmpty());
             assertSame(TPartitionType.HASH_PARTITIONED, execPlan.getFragments().get(1).getOutputPartition().getType());
         }
+    }
+
+    @Test
+    public void testIcebergV3RowLevelDeleteFailsInPlannerWhateverTheDeletionVectorFlags() {
+        boolean savedSession = connectContext.getSessionVariable().enableIcebergV3DeletionVector();
+        boolean savedConfig = Config.enable_iceberg_v3_deletion_vector_without_session;
+        try {
+            for (boolean sessionFlag : new boolean[] {false, true}) {
+                for (boolean feFlag : new boolean[] {false, true}) {
+                    connectContext.getSessionVariable().setEnableIcebergV3DeletionVector(sessionFlag);
+                    Config.enable_iceberg_v3_deletion_vector_without_session = feFlag;
+                    for (String sql : new String[] {
+                            "delete from iceberg0.unpartitioned_db.t0 where id = 1",
+                            "delete from iceberg0.partitioned_db.t1 where id = 1"}) {
+                        Exception e = Assertions.assertThrows(Exception.class, () -> getDeleteExecPlan(sql), sql);
+                        Assertions.assertTrue(fullMessage(e).contains("writing deletion vectors is not supported"),
+                                "session=" + sessionFlag + ", fe=" + feFlag + ", " + sql + ": " + fullMessage(e));
+                    }
+                }
+            }
+        } finally {
+            connectContext.getSessionVariable().setEnableIcebergV3DeletionVector(savedSession);
+            Config.enable_iceberg_v3_deletion_vector_without_session = savedConfig;
+        }
+    }
+
+    @Test
+    public void testIcebergV3PartitionAndWholeFileDeleteSucceedWhateverTheDeletionVectorFlags() throws Exception {
+        // Partition-level and whole-file deletes are metadata deletes: they remove files and never write a
+        // deletion vector, so they must work on a v3 table. The mocked catalog does not implement the metadata
+        // check, so it is answered here.
+        new MockUp<MockIcebergMetadata>() {
+            @Mock
+            public boolean canDeleteUsingMetadata(Table table, ScalarOperator predicate) {
+                return true;
+            }
+        };
+        boolean savedSession = connectContext.getSessionVariable().enableIcebergV3DeletionVector();
+        boolean savedConfig = Config.enable_iceberg_v3_deletion_vector_without_session;
+        try {
+            for (boolean sessionFlag : new boolean[] {false, true}) {
+                for (boolean feFlag : new boolean[] {false, true}) {
+                    connectContext.getSessionVariable().setEnableIcebergV3DeletionVector(sessionFlag);
+                    Config.enable_iceberg_v3_deletion_vector_without_session = feFlag;
+                    for (String sql : new String[] {
+                            "delete from iceberg0.partitioned_db.t1 where `date` = '2023-01-01'",
+                            "delete from iceberg0.unpartitioned_db.t0 where id > 0"}) {
+                        String plan = getDeleteExecPlanString(sql);
+                        Assertions.assertTrue(plan.contains("ICEBERG METADATA DELETE"),
+                                "session=" + sessionFlag + ", fe=" + feFlag + ", " + sql + ": " + plan);
+                    }
+                }
+            }
+        } finally {
+            connectContext.getSessionVariable().setEnableIcebergV3DeletionVector(savedSession);
+            Config.enable_iceberg_v3_deletion_vector_without_session = savedConfig;
+        }
+    }
+
+    private static String fullMessage(Throwable t) {
+        StringBuilder sb = new StringBuilder();
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            sb.append(c.getMessage()).append(" | ");
+        }
+        return sb.toString();
     }
 
     @Test
