@@ -22,11 +22,18 @@ import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.ConnectScheduler;
 import com.starrocks.qe.DefaultCoordinator;
 import com.starrocks.qe.RowBatch;
+import com.starrocks.rpc.RpcException;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.service.ExecuteEnv;
+import com.starrocks.sql.StatementPlanner;
+import com.starrocks.sql.ast.StatementBase;
+import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.sql.plan.ExecPlan;
 import com.starrocks.thrift.TDescriptorTable;
+import com.starrocks.thrift.TResultBatch;
+import mockit.Delegate;
 import mockit.Expectations;
+import mockit.Invocation;
 import mockit.Mock;
 import mockit.MockUp;
 import mockit.Mocked;
@@ -37,7 +44,9 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okio.BufferedSource;
 import org.awaitility.Awaitility;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,9 +56,12 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.mockito.Mockito.mock;
@@ -313,11 +325,259 @@ public class ExecuteSqlActionTest extends StarRocksHttpTestCase {
         }
     }
 
+    @Test
+    public void testConnectionIdArrivesBeforeEmptyResult(@Mocked DefaultCoordinator coordinator) throws Exception {
+        mockQueryCoordinator(coordinator);
+        CountDownLatch idReceived = new CountDownLatch(1);
+        new Expectations() {
+            {
+                coordinator.getNext();
+                result = new Delegate<RowBatch>() {
+                    public RowBatch getNext() throws Exception {
+                        if (!idReceived.await(5, TimeUnit.SECONDS)) {
+                            throw new StarRocksException("Connection ID was not flushed before fetching results");
+                        }
+                        return eosBatch();
+                    }
+                };
+            }
+        };
+
+        OkHttpClient client = newStreamingClient();
+        try (Response response = client.newCall(sqlRequest("select 1")).execute()) {
+            Assertions.assertEquals(200, response.code());
+            Assertions.assertNotNull(response.header(BaseResponse.HEADER_QUERY_ID));
+            BufferedSource source = Objects.requireNonNull(response.body()).source();
+            Assertions.assertTrue(new JSONObject(source.readUtf8LineStrict()).has("connectionId"));
+            idReceived.countDown();
+            Assertions.assertTrue(new JSONObject(source.readUtf8LineStrict()).has("meta"));
+            Assertions.assertTrue(new JSONObject(source.readUtf8LineStrict()).has("statistics"));
+            Assertions.assertTrue(source.exhausted());
+        } finally {
+            idReceived.countDown();
+            client.connectionPool().evictAll();
+        }
+    }
+
+    @Test
+    public void testExhaustedRetriesDoNotSendMetadata(@Mocked DefaultCoordinator coordinator) throws Exception {
+        mockQueryCoordinator(coordinator);
+        new Expectations() {
+            {
+                coordinator.getNext();
+                result = new RpcException("127.0.0.1", "test fetch failure");
+                minTimes = 2;
+            }
+        };
+
+        List<String> lines = linesBeforeTheConnectionCloses("select 1");
+        Assertions.assertEquals(1, lines.size(), String.join("\n", lines));
+        Assertions.assertTrue(new JSONObject(lines.get(0)).has("connectionId"));
+    }
+
+    @Test
+    public void testRawRetryWithEmptyResult(@Mocked DefaultCoordinator coordinator) throws Exception {
+        mockQueryCoordinator(coordinator);
+        new Expectations() {
+            {
+                coordinator.getNext();
+                result = new RpcException("127.0.0.1", "test fetch failure");
+                result = eosBatch();
+            }
+        };
+
+        OkHttpClient client = newStreamingClient();
+        Request request = sqlRequest(new JSONObject().put("query", "select 1").put("onlyOutputResultRaw", true));
+        try (Response response = client.newCall(request).execute()) {
+            Assertions.assertEquals(200, response.code());
+            List<String> lines = new ArrayList<>();
+            Assertions.assertNull(readLines(response, lines));
+            Assertions.assertEquals(1, lines.size(), String.join("\n", lines));
+            Assertions.assertTrue(new JSONObject(lines.get(0)).has("meta"));
+        } finally {
+            client.connectionPool().evictAll();
+        }
+    }
+
+    @Test
+    public void testFetchErrorBeforeTheFirstRowIsRetried(@Mocked DefaultCoordinator coordinator) throws Exception {
+        mockQueryCoordinator(coordinator);
+        new Expectations() {
+            {
+                coordinator.getNext();
+                result = new RpcException("127.0.0.1", "test fetch failure");
+                result = rowBatch("{\"data\":[1]}");
+                result = eosBatch();
+            }
+        };
+
+        OkHttpClient client = newStreamingClient();
+        try (Response response = client.newCall(sqlRequest("select 1")).execute()) {
+            Assertions.assertEquals(200, response.code());
+            List<String> lines = new ArrayList<>();
+            Assertions.assertNull(readLines(response, lines), "The retried query must complete the response");
+            Assertions.assertEquals(4, lines.size(), String.join("\n", lines));
+            Assertions.assertTrue(new JSONObject(lines.get(0)).has("connectionId"));
+            Assertions.assertTrue(new JSONObject(lines.get(1)).has("meta"));
+            Assertions.assertEquals("{\"data\":[1]}", lines.get(2));
+            Assertions.assertTrue(new JSONObject(lines.get(3)).has("statistics"));
+        } finally {
+            client.connectionPool().evictAll();
+        }
+    }
+
+    @Test
+    public void testFetchErrorAfterARowClosesConnection(@Mocked DefaultCoordinator coordinator) throws Exception {
+        mockQueryCoordinator(coordinator);
+        new Expectations() {
+            {
+                coordinator.getNext();
+                result = rowBatch("{\"data\":[1]}");
+                result = new RpcException("127.0.0.1", "test fetch failure");
+                result = rowBatch("{\"data\":[1]}");
+                result = eosBatch();
+            }
+        };
+
+        List<String> lines = linesBeforeTheConnectionCloses("select 1");
+        // A row went out, so the query does not run again.
+        Assertions.assertEquals(3, lines.size(), String.join("\n", lines));
+        Assertions.assertEquals("{\"data\":[1]}", lines.get(2));
+    }
+
+    @Test
+    public void testRetryUsesReplacementPlanMetadata(@Mocked DefaultCoordinator coordinator) throws Exception {
+        mockQueryCoordinator(coordinator);
+        RowBatch emptyBatch = new RowBatch();
+        emptyBatch.setBatch(new TResultBatch().setRows(List.of()));
+        emptyBatch.setEos(false);
+        new Expectations() {
+            {
+                coordinator.getNext();
+                result = emptyBatch;
+                result = new RpcException("127.0.0.1", "test fetch failure");
+                result = rowBatch("{\"data\":[1,2]}");
+                result = eosBatch();
+            }
+        };
+        // The retry gets a plan with one more column, as after a schema change under select *.
+        new MockUp<StatementPlanner>() {
+            @Mock
+            public ExecPlan plan(Invocation invocation, StatementBase stmt, ConnectContext session) {
+                if (invocation.getInvocationCount() == 1) {
+                    return invocation.proceed();
+                }
+                return invocation.proceed(SqlParser.parse("select 1, 2", session.getSessionVariable()).get(0),
+                        session);
+            }
+        };
+
+        OkHttpClient client = newStreamingClient();
+        try (Response response = client.newCall(sqlRequest("select 1")).execute()) {
+            Assertions.assertEquals(200, response.code());
+            List<String> lines = new ArrayList<>();
+            Assertions.assertNull(readLines(response, lines));
+            Assertions.assertEquals(4, lines.size(), String.join("\n", lines));
+            Assertions.assertTrue(new JSONObject(lines.get(0)).has("connectionId"));
+            JSONArray columns = new JSONObject(lines.get(1)).getJSONArray("meta");
+            Assertions.assertEquals(2, columns.length());
+            Assertions.assertEquals("1", columns.getJSONObject(0).getString("name"));
+            Assertions.assertEquals("2", columns.getJSONObject(1).getString("name"));
+            Assertions.assertEquals("{\"data\":[1,2]}", lines.get(2));
+            Assertions.assertTrue(new JSONObject(lines.get(3)).has("statistics"));
+        } finally {
+            client.connectionPool().evictAll();
+        }
+    }
+
+    @Test
+    public void testRetryOfAnExpressionOnATableCompletes(@Mocked DefaultCoordinator coordinator) throws Exception {
+        mockQueryCoordinator(coordinator);
+        new Expectations() {
+            {
+                coordinator.getNext();
+                result = new RpcException("127.0.0.1", "test fetch failure");
+                result = rowBatch("{\"data\":[2,1.0]}");
+                result = eosBatch();
+            }
+        };
+
+        OkHttpClient client = newStreamingClient();
+        String sql = "select k1 + 1, k2 from " + DB_NAME + "." + TABLE_NAME;
+        try (Response response = client.newCall(sqlRequest(sql)).execute()) {
+            Assertions.assertEquals(200, response.code());
+            List<String> lines = new ArrayList<>();
+            Assertions.assertNull(readLines(response, lines), "The retried query must complete the response");
+            Assertions.assertEquals(4, lines.size(), String.join("\n", lines));
+            // Reanalysis may qualify the expression's column reference.
+            JSONArray columns = new JSONObject(lines.get(1)).getJSONArray("meta");
+            Assertions.assertTrue(columns.getJSONObject(0).getString("name").endsWith("k1 + 1"));
+            Assertions.assertEquals("k2", columns.getJSONObject(1).getString("name"));
+            Assertions.assertEquals("{\"data\":[2,1.0]}", lines.get(2));
+        } finally {
+            client.connectionPool().evictAll();
+        }
+    }
+
+    private OkHttpClient newStreamingClient() {
+        return networkClient.newBuilder()
+                .retryOnConnectionFailure(false)
+                .callTimeout(10, TimeUnit.SECONDS)
+                .build();
+    }
+
+    // Sends the query and returns the lines the client read before the FE closed the connection.
+    private List<String> linesBeforeTheConnectionCloses(String sql) throws Exception {
+        OkHttpClient client = newStreamingClient();
+        try (Response response = client.newCall(sqlRequest(sql)).execute()) {
+            Assertions.assertEquals(200, response.code(), "The streaming response has already started");
+            List<String> lines = new ArrayList<>();
+            IOException error = readLines(response, lines);
+            Assertions.assertNotNull(error, "The FE must close the connection, read: " + lines);
+            Assertions.assertFalse(error instanceof InterruptedIOException, "The connection must close without timing out");
+            return lines;
+        } finally {
+            client.connectionPool().evictAll();
+        }
+    }
+
+    // Reads the body line by line. Returns the error if the connection closed before the body ended.
+    private static IOException readLines(Response response, List<String> lines) {
+        BufferedSource source = Objects.requireNonNull(response.body()).source();
+        try {
+            for (String line = source.readUtf8Line(); line != null; line = source.readUtf8Line()) {
+                lines.add(line);
+            }
+            return null;
+        } catch (IOException e) {
+            return e;
+        }
+    }
+
+    private static RowBatch rowBatch(String row) {
+        TResultBatch resultBatch = new TResultBatch();
+        resultBatch.setRows(List.of(ByteBuffer.wrap((row + "\n").getBytes(StandardCharsets.UTF_8))));
+        RowBatch batch = new RowBatch();
+        batch.setBatch(resultBatch);
+        batch.setEos(false);
+        return batch;
+    }
+
+    private static RowBatch eosBatch() {
+        RowBatch batch = new RowBatch();
+        batch.setEos(true);
+        return batch;
+    }
+
     private Request sqlRequest(String sql) {
+        return sqlRequest(new JSONObject().put("query", sql));
+    }
+
+    private Request sqlRequest(JSONObject body) {
         return new Request.Builder()
                 .addHeader("Authorization", rootAuth)
                 .url(BASE_URL + QUERY_EXECUTE_API)
-                .post(RequestBody.create(JSON, new JSONObject().put("query", sql).toString()))
+                .post(RequestBody.create(JSON, body.toString()))
                 .build();
     }
 

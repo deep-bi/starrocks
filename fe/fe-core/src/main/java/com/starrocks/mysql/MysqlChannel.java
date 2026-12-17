@@ -325,6 +325,8 @@ public class MysqlChannel {
     }
 
     public void sendOnePacket(ByteBuffer packet) throws IOException {
+        // The packet takes a sequence id, so the statement cannot start its response again, even before the flush.
+        isSend = true;
         initBuffer(DEFAULT_BUFFER_SIZE);
         int bufLen;
         int oldLimit = packet.limit();
