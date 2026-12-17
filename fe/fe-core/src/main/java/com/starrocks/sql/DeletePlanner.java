@@ -117,6 +117,13 @@ public class DeletePlanner {
                 }
             }
 
+            // Metadata-level deletes (partition or whole-file) work on v3 tables. A row-level delete needs a deletion
+            // vector writer, which is not implemented.
+            if (icebergTable.getFormatVersion() > 2) {
+                throw new SemanticException("DELETE is not supported for Iceberg V3 tables: " +
+                        "writing deletion vectors is not supported");
+            }
+
             // For Iceberg, create shuffled property based on partitioning
             List<ColumnRefOperator> outputColumns = logicalPlan.getOutputColumn();
             requiredProperty = createShuffleProperty(icebergTable, outputColumns);

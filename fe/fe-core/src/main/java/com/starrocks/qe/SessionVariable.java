@@ -3172,7 +3172,7 @@ public class SessionVariable implements Serializable, Writable, Cloneable {
     private boolean enableReadIcebergPuffinNdv = true;
 
     @VarAttr(name = ENABLE_ICEBERG_V3_DELETION_VECTOR)
-    private boolean enableIcebergV3DeletionVector = true;
+    private boolean enableIcebergV3DeletionVector = false;
 
     @VarAttr(name = ENABLE_ICEBERG_COLUMN_STATISTICS)
     private boolean enableIcebergColumnStatistics = false;

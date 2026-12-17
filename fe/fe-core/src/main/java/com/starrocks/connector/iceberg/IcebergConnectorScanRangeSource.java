@@ -24,6 +24,7 @@ import com.starrocks.catalog.IcebergTable;
 import com.starrocks.catalog.PartitionKey;
 import com.starrocks.catalog.Table;
 import com.starrocks.common.AnalysisException;
+import com.starrocks.common.Config;
 import com.starrocks.common.Pair;
 import com.starrocks.common.profile.Timer;
 import com.starrocks.common.profile.Tracers;
@@ -311,8 +312,11 @@ public class IcebergConnectorScanRangeSource extends ConnectorScanRangeSource {
 
     private static boolean isIcebergV3DeletionVectorEnabled() {
         ConnectContext context = ConnectContext.get();
-        // Default to enabled when there is no session (e.g. background metadata tasks).
-        return context == null || context.getSessionVariable().enableIcebergV3DeletionVector();
+        // Without a session (e.g. background metadata tasks) the FE config decides, and it is off by default.
+        if (context == null) {
+            return Config.enable_iceberg_v3_deletion_vector_without_session;
+        }
+        return context.getSessionVariable().enableIcebergV3DeletionVector();
     }
 
     private List<TScanRangeLocations> buildScanRanges(FileScanTask task, Long partitionId) throws AnalysisException {

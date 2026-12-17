@@ -3230,6 +3230,13 @@ public class Config extends ConfigBase {
     public static int iceberg_worker_num_threads = Runtime.getRuntime().availableProcessors();
 
     /**
+     * Whether reading Iceberg v3 deletion vectors is allowed when there is no session, for example in background
+     * tasks. A query with a session follows the session variable enable_iceberg_v3_deletion_vector instead.
+     */
+    @ConfField(mutable = true)
+    public static boolean enable_iceberg_v3_deletion_vector_without_session = false;
+
+    /**
      * size of iceberg table refresh pool
      */
     @ConfField(mutable = true)
