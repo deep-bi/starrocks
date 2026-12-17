@@ -944,6 +944,18 @@ public class ConnectContext {
         return (parent != null && parent.isKilled()) || isKilled;
     }
 
+    // KILL QUERY calls kill(false, ...), which cancels the statement but leaves isKilled false.
+    public boolean isStatementCancelled() {
+        if (isKilled()) {
+            return true;
+        }
+        StmtExecutor executorRef = executor;
+        if (executorRef != null && executorRef.isCancelled()) {
+            return true;
+        }
+        return parent != null && parent.isStatementCancelled();
+    }
+
     // Set kill flag to true;
     public void setKilled() {
         isKilled = true;
