@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableList;
 import com.starrocks.catalog.Column;
 import com.starrocks.catalog.HashDistributionInfo;
 import com.starrocks.catalog.OlapTable;
+import com.starrocks.common.Config;
 import com.starrocks.common.StarRocksException;
 import com.starrocks.common.Status;
 import com.starrocks.common.jmockit.Deencapsulation;
@@ -324,6 +325,28 @@ public class CoordinatorTest extends PlanTestBase {
 
         Status updated = Deencapsulation.getField(coordinator, "queryStatus");
         Assertions.assertEquals(TStatusCode.LAKE_META_VERSION_NOT_FOUND, updated.getErrorCode());
+    }
+
+    @Test
+    public void testDictionaryVersionMissReplacesRecordedCancelledStatus() {
+        // The BE reports the miss as a plain INTERNAL_ERROR, so only its text makes it retryable, and only with the switch on.
+        Status miss = new Status(TStatusCode.INTERNAL_ERROR, "open dictionary expression failed "
+                + "can not found dictionary by verison: 98100, dictionary maybe dropped or updated, dictionary id: 5");
+        Status queryStatus = Deencapsulation.getField(coordinator, "queryStatus");
+        queryStatus.setStatus(Status.CANCELLED);
+        boolean oldEnabled = Config.enable_dictionary_version_retry;
+        try {
+            Config.enable_dictionary_version_retry = false;
+            Deencapsulation.invoke(coordinator, "updateStatus", miss, new TUniqueId(1, 1));
+            Assertions.assertEquals(TStatusCode.CANCELLED, queryStatus.getErrorCode());
+
+            Config.enable_dictionary_version_retry = true;
+            Deencapsulation.invoke(coordinator, "updateStatus", miss, new TUniqueId(1, 1));
+            Assertions.assertEquals(TStatusCode.INTERNAL_ERROR, queryStatus.getErrorCode());
+            Assertions.assertEquals(miss.getErrorMsg(), queryStatus.getErrorMsg());
+        } finally {
+            Config.enable_dictionary_version_retry = oldEnabled;
+        }
     }
 
     @Test
