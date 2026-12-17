@@ -21,15 +21,20 @@ import com.starrocks.common.ExceptionChecker;
 import com.starrocks.common.FeConstants;
 import com.starrocks.common.InternalErrorCode;
 import com.starrocks.common.StarRocksException;
+import com.starrocks.common.jmockit.Deencapsulation;
 import com.starrocks.connector.exception.RemoteFileNotFoundException;
+import com.starrocks.http.HttpConnectContext;
+import com.starrocks.http.HttpResultSender;
 import com.starrocks.mysql.MysqlChannel;
 import com.starrocks.planner.RangeColocateUnalignedException;
+import com.starrocks.qe.ExecuteExceptionHandler.DictionaryWaitOutcome;
 import com.starrocks.rpc.RpcException;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.parser.SqlParser;
 import com.starrocks.sql.plan.ConnectorPlanTestBase;
 import com.starrocks.sql.plan.ExecPlan;
 import com.starrocks.sql.plan.PlanTestBase;
+import com.starrocks.thrift.TDescriptorTable;
 import com.starrocks.thrift.TStatusCode;
 import mockit.Mock;
 import mockit.MockUp;
@@ -38,7 +43,12 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.fail;
@@ -232,6 +242,32 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
         return dictionary;
     }
 
+    // Drives the wait without real time: each sleep moves the clock and then runs the actions due by then.
+    private static final class FakeClock {
+        private final TreeMap<Long, List<Runnable>> actions = new TreeMap<>();
+        private long nowMs;
+
+        FakeClock at(long ms, Runnable action) {
+            actions.computeIfAbsent(ms, k -> new ArrayList<>()).add(action);
+            return this;
+        }
+
+        long nanoTime() {
+            return TimeUnit.MILLISECONDS.toNanos(nowMs);
+        }
+
+        void sleep(long ms) {
+            nowMs += ms;
+            while (!actions.isEmpty() && actions.firstKey() <= nowMs) {
+                actions.pollFirstEntry().getValue().forEach(Runnable::run);
+            }
+        }
+
+        long elapsedMs() {
+            return nowMs;
+        }
+    }
+
     private static Thread finishLater(Dictionary dictionary, long version) {
         Thread finisher = new Thread(() -> {
             try {
@@ -245,10 +281,17 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
         return finisher;
     }
 
-    private static boolean waitForNewVersion(Dictionary dictionary, long plannedVersion, boolean isLeader,
-                                             long timeoutMs) throws InterruptedException {
+    private static DictionaryWaitOutcome waitForNewVersion(Dictionary dictionary, long plannedVersion,
+                                                           boolean isLeader, long timeoutMs, FakeClock clock)
+            throws InterruptedException {
         return ExecuteExceptionHandler.waitForNewDictionaryVersion(dictionary, plannedVersion, isLeader, timeoutMs,
-                () -> false);
+                () -> false, clock::nanoTime, clock::sleep);
+    }
+
+    private static void assertWaitedAbout(long expectedMs, FakeClock clock) {
+        long waited = clock.elapsedMs();
+        Assertions.assertTrue(waited >= expectedMs
+                && waited <= expectedMs + ExecuteExceptionHandler.DICTIONARY_POLL_INTERVAL_MS, "waited " + waited + " ms");
     }
 
     @Test
@@ -288,7 +331,8 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
             killer.join();
             Assertions.assertSame(error, thrown);
             Assertions.assertTrue(elapsed >= 100, "waited " + elapsed + " ms");
-            Assertions.assertTrue(elapsed < 2000, "waited " + elapsed + " ms");
+            // Well below the 10 s timeout, so the KILL ended the wait.
+            Assertions.assertTrue(elapsed < 9000, "waited " + elapsed + " ms");
             Assertions.assertEquals(retryContext.getExecPlan(), execPlan);
         } finally {
             connectContext.setExecutor(oldExecutor);
@@ -299,10 +343,10 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
     @Test
     public void testWaitForNewDictionaryVersionEndsWhenCancelled() throws Exception {
         Dictionary dictionary = newCommittingDictionary(98100);
-        long start = System.currentTimeMillis();
-        Assertions.assertFalse(
-                ExecuteExceptionHandler.waitForNewDictionaryVersion(dictionary, 98100, true, 10000, () -> true));
-        Assertions.assertTrue(System.currentTimeMillis() - start < 1000);
+        FakeClock clock = new FakeClock();
+        Assertions.assertEquals(DictionaryWaitOutcome.CANCELLED, ExecuteExceptionHandler.waitForNewDictionaryVersion(
+                dictionary, 98100, true, 10000, () -> true, clock::nanoTime, clock::sleep));
+        Assertions.assertEquals(0, clock.elapsedMs());
     }
 
     @Test
@@ -333,7 +377,8 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
             // The id and the version come from the error text: a wrong parse does not wait for the finisher.
             Assertions.assertEquals(5, askedId.get());
             Assertions.assertTrue(elapsed >= 100, "waited " + elapsed + " ms");
-            Assertions.assertTrue(elapsed < 2000, "waited " + elapsed + " ms");
+            // Well below the 10 s timeout, so the finished commit ended the wait.
+            Assertions.assertTrue(elapsed < 9000, "waited " + elapsed + " ms");
             Assertions.assertNotEquals(retryContext.getExecPlan(), execPlan);
         } finally {
             Config.dictionary_version_retry_wait_ms = oldWaitMs;
@@ -342,28 +387,134 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
 
     @Test
     public void testNoWaitOnDictionaryVersionNotFoundAfterRowsWereSent() throws Exception {
+        // Also set while the packets are only buffered: they took sequence ids.
         new MockUp<MysqlChannel>() {
             @Mock
             public boolean isSend() {
                 return true;
             }
         };
+        assertNoWaitAndNoRetry(connectContext, null);
+    }
+
+    // The refresh is committing, so a wait would run into the 10 s timeout. Reaching the lookup at all
+    // means that the handler started to wait.
+    private void assertNoWaitAndNoRetry(ConnectContext context, StmtExecutor executor) throws Exception {
+        AtomicBoolean lookedUp = new AtomicBoolean();
         new MockUp<DictionaryMgr>() {
             @Mock
             public Dictionary tryGetDictionaryById(long dictionaryId, long timeoutMs) {
+                lookedUp.set(true);
                 return newCommittingDictionary(98100);
+            }
+        };
+        long oldWaitMs = Config.dictionary_version_retry_wait_ms;
+        Config.dictionary_version_retry_wait_ms = 10000;
+        try {
+            String sql = "select * from t0";
+            StatementBase statementBase = SqlParser.parse(sql, connectContext.getSessionVariable()).get(0);
+            ExecPlan execPlan = getExecPlan(sql);
+            ExecuteExceptionHandler.RetryContext retryContext =
+                    new ExecuteExceptionHandler.RetryContext(0, execPlan, context, statementBase, executor);
+            StarRocksException error = new StarRocksException(VERSION_NOT_FOUND_MESSAGE);
+            Assertions.assertSame(error, Assertions.assertThrows(StarRocksException.class,
+                    () -> ExecuteExceptionHandler.handle(error, retryContext)));
+            Assertions.assertFalse(lookedUp.get());
+            Assertions.assertEquals(retryContext.getExecPlan(), execPlan);
+        } finally {
+            Config.dictionary_version_retry_wait_ms = oldWaitMs;
+        }
+    }
+
+    @Test
+    public void testNoRetryAfterHttpRowsWereSent() throws Exception {
+        HttpConnectContext httpContext = new HttpConnectContext();
+        httpContext.setSendDate(true);
+        assertNoWaitAndNoRetry(httpContext, newHttpExecutor(httpContext, true));
+    }
+
+    @Test
+    public void testHttpResultOutputStartsWithMetadata() {
+        HttpConnectContext httpContext = new HttpConnectContext();
+        httpContext.setSendDate(true);
+        // The header and connection ID alone still allow a retry.
+        Assertions.assertFalse(ExecuteExceptionHandler.hasStartedResultOutput(httpContext,
+                newHttpExecutor(httpContext, false)));
+        Assertions.assertTrue(ExecuteExceptionHandler.hasStartedResultOutput(httpContext,
+                newHttpExecutor(httpContext, true)));
+        // Without the sender the header counts.
+        Assertions.assertTrue(ExecuteExceptionHandler.hasStartedResultOutput(httpContext, null));
+    }
+
+    private StmtExecutor newHttpExecutor(HttpConnectContext httpContext, boolean metadataSent) {
+        StatementBase statementBase = SqlParser.parse("select * from t0", connectContext.getSessionVariable()).get(0);
+        StmtExecutor executor = new StmtExecutor(httpContext, statementBase);
+        HttpResultSender sender = new HttpResultSender(httpContext);
+        Deencapsulation.setField(sender, "resultOutputStarted", metadataSent);
+        Deencapsulation.setField(executor, "httpResultSender", sender);
+        return executor;
+    }
+
+    @Test
+    public void testNoRetryWhenRowsOfAForwardedQueryAreBuffered() throws Exception {
+        StatementBase statementBase = SqlParser.parse("select * from t0", connectContext.getSessionVariable()).get(0);
+        StmtExecutor executor = new StmtExecutor(connectContext, statementBase);
+        executor.setProxy();
+        executor.getProxyResultBuffer().add(ByteBuffer.allocate(4));
+        assertNoWaitAndNoRetry(connectContext, executor);
+    }
+
+    @Test
+    public void testKillOfTheRetryingExecutorStopsTheRetry() throws Exception {
+        // An internal executor runs on its caller's context, so a KILL can reach only this executor.
+        new MockUp<DictionaryMgr>() {
+            @Mock
+            public Dictionary tryGetDictionaryById(long dictionaryId, long timeoutMs) {
+                return newCommittingDictionary(98101);
             }
         };
         String sql = "select * from t0";
         StatementBase statementBase = SqlParser.parse(sql, connectContext.getSessionVariable()).get(0);
         ExecPlan execPlan = getExecPlan(sql);
+        StmtExecutor executor = new StmtExecutor(connectContext, statementBase);
+        executor.cancel("kill query");
         ExecuteExceptionHandler.RetryContext retryContext =
-                new ExecuteExceptionHandler.RetryContext(0, execPlan, connectContext, statementBase);
-        long start = System.currentTimeMillis();
+                new ExecuteExceptionHandler.RetryContext(0, execPlan, connectContext, statementBase, executor);
         Assertions.assertThrows(StarRocksException.class, () -> ExecuteExceptionHandler.handle(
                 new StarRocksException(VERSION_NOT_FOUND_MESSAGE), retryContext));
-        Assertions.assertTrue(System.currentTimeMillis() - start < 1000);
         Assertions.assertEquals(retryContext.getExecPlan(), execPlan);
+    }
+
+    @Test
+    public void testFailedAttemptReleasesItsSlotsBeforeTheWait() throws Exception {
+        AtomicBoolean released = new AtomicBoolean();
+        AtomicBoolean releasedBeforeLookup = new AtomicBoolean();
+        new MockUp<DefaultCoordinator>() {
+            @Mock
+            public void onReleaseSlots() {
+                released.set(true);
+            }
+        };
+        new MockUp<DictionaryMgr>() {
+            @Mock
+            public Dictionary tryGetDictionaryById(long dictionaryId, long timeoutMs) {
+                releasedBeforeLookup.set(released.get());
+                Dictionary idle = newCommittingDictionary(98100);
+                idle.setCancelled();
+                return idle;
+            }
+        };
+        String sql = "select * from t0";
+        StatementBase statementBase = SqlParser.parse(sql, connectContext.getSessionVariable()).get(0);
+        ExecPlan execPlan = getExecPlan(sql);
+        StmtExecutor executor = new StmtExecutor(connectContext, statementBase);
+        Deencapsulation.setField(executor, "coord", new DefaultCoordinator.Factory().createQueryScheduler(
+                connectContext, new ArrayList<>(), new ArrayList<>(), new TDescriptorTable(), null));
+        ExecuteExceptionHandler.RetryContext retryContext =
+                new ExecuteExceptionHandler.RetryContext(0, execPlan, connectContext, statementBase, executor);
+        Assertions.assertThrows(StarRocksException.class, () -> ExecuteExceptionHandler.handle(
+                new StarRocksException(VERSION_NOT_FOUND_MESSAGE), retryContext));
+        Assertions.assertTrue(releasedBeforeLookup.get());
     }
 
     @Test
@@ -410,38 +561,44 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
     @Test
     public void testWaitForNewDictionaryVersionEndsWhenCommitFinishes() throws Exception {
         Dictionary dictionary = newCommittingDictionary(98100);
-        Thread finisher = finishLater(dictionary, 98101);
-        long start = System.currentTimeMillis();
-        Assertions.assertTrue(waitForNewVersion(dictionary, 98100, true, 10000));
-        finisher.join();
-        Assertions.assertTrue(System.currentTimeMillis() - start < 2000);
+        FakeClock clock = new FakeClock().at(100, () -> dictionary.setFinished(System.currentTimeMillis(), 98101));
+        Assertions.assertEquals(DictionaryWaitOutcome.VERSION_MOVED,
+                waitForNewVersion(dictionary, 98100, true, 10000, clock));
+        assertWaitedAbout(100, clock);
         Assertions.assertEquals(98101, dictionary.getLastSuccessVersion());
     }
 
     @Test
     public void testWaitForNewDictionaryVersionIsBounded() throws Exception {
         Dictionary dictionary = newCommittingDictionary(98100);
-        long start = System.currentTimeMillis();
-        Assertions.assertFalse(waitForNewVersion(dictionary, 98100, true, 100));
-        Assertions.assertTrue(System.currentTimeMillis() - start >= 100);
+        FakeClock clock = new FakeClock();
+        Assertions.assertEquals(DictionaryWaitOutcome.TIMED_OUT, waitForNewVersion(dictionary, 98100, true, 100, clock));
+        assertWaitedAbout(100, clock);
         Assertions.assertTrue(dictionary.isRefreshing());
+        // A negative setting means no wait.
+        FakeClock noWait = new FakeClock();
+        Assertions.assertEquals(DictionaryWaitOutcome.TIMED_OUT,
+                waitForNewVersion(dictionary, 98100, true, -1, noWait));
+        Assertions.assertEquals(0, noWait.elapsedMs());
     }
 
     @Test
     public void testWaitForNewDictionaryVersionSkipsWhenNotNeeded() throws Exception {
-        long start = System.currentTimeMillis();
+        FakeClock clock = new FakeClock();
         // The FE already plans with a newer version than the failed query.
-        Assertions.assertTrue(waitForNewVersion(
-                newCommittingDictionary(98101), 98100, true, 10000));
-        Assertions.assertTrue(waitForNewVersion(
-                newCommittingDictionary(98101), 98100, false, 10000));
+        Assertions.assertEquals(DictionaryWaitOutcome.VERSION_MOVED,
+                waitForNewVersion(newCommittingDictionary(98101), 98100, true, 10000, clock));
+        Assertions.assertEquals(DictionaryWaitOutcome.VERSION_MOVED,
+                waitForNewVersion(newCommittingDictionary(98101), 98100, false, 10000, clock));
         // The FE does not know the dictionary, so the new plan reports that.
-        Assertions.assertTrue(waitForNewVersion(null, 98100, true, 10000));
+        Assertions.assertEquals(DictionaryWaitOutcome.UNKNOWN_DICTIONARY,
+                waitForNewVersion(null, 98100, true, 10000, clock));
         // The leader sees that no refresh runs, so no newer version can come.
         Dictionary idle = newCommittingDictionary(98100);
         idle.setCancelled();
-        Assertions.assertFalse(waitForNewVersion(idle, 98100, true, 10000));
-        Assertions.assertTrue(System.currentTimeMillis() - start < 1000);
+        Assertions.assertEquals(DictionaryWaitOutcome.NO_REFRESH_COMMITTING,
+                waitForNewVersion(idle, 98100, true, 10000, clock));
+        Assertions.assertEquals(0, clock.elapsedMs());
     }
 
     @Test
@@ -449,13 +606,10 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
         // A follower that did not replay the refresh yet sees the old version as FINISHED.
         Dictionary dictionary = newCommittingDictionary(98100);
         dictionary.setFinished(System.currentTimeMillis(), 98100);
-        Thread finisher = finishLater(dictionary, 98101);
-        long start = System.currentTimeMillis();
-        Assertions.assertTrue(waitForNewVersion(dictionary, 98100, false, 10000));
-        long elapsed = System.currentTimeMillis() - start;
-        finisher.join();
-        Assertions.assertTrue(elapsed >= 100, "waited " + elapsed + " ms");
-        Assertions.assertTrue(elapsed < 2000, "waited " + elapsed + " ms");
+        FakeClock clock = new FakeClock().at(100, () -> dictionary.setFinished(System.currentTimeMillis(), 98101));
+        Assertions.assertEquals(DictionaryWaitOutcome.VERSION_MOVED,
+                waitForNewVersion(dictionary, 98100, false, 10000, clock));
+        assertWaitedAbout(100, clock);
     }
 
     @Test
@@ -464,13 +618,10 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
         Dictionary finished = newCommittingDictionary(98100);
         finished.setFinished(System.currentTimeMillis(), 98100);
         for (Dictionary dictionary : List.of(finished, newLoadingDictionary(98100))) {
-            long start = System.currentTimeMillis();
-            Assertions.assertFalse(
-                    waitForNewVersion(dictionary, 98100, false, 10000));
-            long elapsed = System.currentTimeMillis() - start;
-            Assertions.assertTrue(elapsed >= ExecuteExceptionHandler.DICTIONARY_REPLAY_GRACE_MS,
-                    "waited " + elapsed + " ms");
-            Assertions.assertTrue(elapsed < 2000, "waited " + elapsed + " ms");
+            FakeClock clock = new FakeClock();
+            Assertions.assertEquals(DictionaryWaitOutcome.NO_REFRESH_COMMITTING,
+                    waitForNewVersion(dictionary, 98100, false, 10000, clock));
+            assertWaitedAbout(ExecuteExceptionHandler.DICTIONARY_REPLAY_GRACE_MS, clock);
         }
     }
 
@@ -486,9 +637,10 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
     public void testLeaderDoesNotWaitWhileTheDataLoads() throws Exception {
         // No CN switches before COMMITTING, so the error means that the CN has no copy.
         Dictionary dictionary = newLoadingDictionary(98100);
-        long start = System.currentTimeMillis();
-        Assertions.assertFalse(waitForNewVersion(dictionary, 98100, true, 10000));
-        Assertions.assertTrue(System.currentTimeMillis() - start < 1000);
+        FakeClock clock = new FakeClock();
+        Assertions.assertEquals(DictionaryWaitOutcome.NO_REFRESH_COMMITTING,
+                waitForNewVersion(dictionary, 98100, true, 10000, clock));
+        Assertions.assertEquals(0, clock.elapsedMs());
         Assertions.assertTrue(dictionary.isRefreshing());
     }
 
@@ -496,32 +648,22 @@ public class ExecuteExceptionHandlerTest extends PlanTestBase {
     public void testFollowerWaitsForTheCommitAfterItReplaysIt() throws Exception {
         // The follower still sees the data load, then replays COMMITTING within the grace and FINISHED after it.
         Dictionary dictionary = newLoadingDictionary(98100);
-        Thread replayer = new Thread(() -> {
-            try {
-                Thread.sleep(100);
-                dictionary.setCommitting();
-                Thread.sleep(ExecuteExceptionHandler.DICTIONARY_REPLAY_GRACE_MS + 300);
-                dictionary.setFinished(System.currentTimeMillis(), 98101);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        });
-        replayer.start();
-        long start = System.currentTimeMillis();
-        Assertions.assertTrue(waitForNewVersion(dictionary, 98100, false, 10000));
-        long elapsed = System.currentTimeMillis() - start;
-        replayer.join();
-        Assertions.assertTrue(elapsed >= ExecuteExceptionHandler.DICTIONARY_REPLAY_GRACE_MS + 300,
-                "waited " + elapsed + " ms");
-        Assertions.assertTrue(elapsed < 5000, "waited " + elapsed + " ms");
+        long finishAt = 100 + ExecuteExceptionHandler.DICTIONARY_REPLAY_GRACE_MS + 300;
+        FakeClock clock = new FakeClock()
+                .at(100, dictionary::setCommitting)
+                .at(finishAt, () -> dictionary.setFinished(System.currentTimeMillis(), 98101));
+        Assertions.assertEquals(DictionaryWaitOutcome.VERSION_MOVED,
+                waitForNewVersion(dictionary, 98100, false, 10000, clock));
+        assertWaitedAbout(finishAt, clock);
     }
 
     @Test
     public void testFollowerWaitsTheFullTimeoutWhileTheRefreshCommits() throws Exception {
         // The follower replayed COMMITTING, so the commit can still run past the grace.
         Dictionary dictionary = newCommittingDictionary(98100);
-        long start = System.currentTimeMillis();
-        Assertions.assertFalse(waitForNewVersion(dictionary, 98100, false, 1000));
-        Assertions.assertTrue(System.currentTimeMillis() - start >= 1000);
+        FakeClock clock = new FakeClock();
+        Assertions.assertEquals(DictionaryWaitOutcome.TIMED_OUT,
+                waitForNewVersion(dictionary, 98100, false, 1000, clock));
+        assertWaitedAbout(1000, clock);
     }
 }
