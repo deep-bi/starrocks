@@ -621,8 +621,8 @@ FROM test;
 
 ### enable_iceberg_v3_deletion_vector
 
-* 描述：是否启用 Iceberg v3 读时合并（merge-on-read）删除向量的读取。设置为 `false` 时，查询遇到删除向量会报错并失败。
-* 默认值：true
+* 描述：是否启用 Iceberg v3 读时合并（merge-on-read）删除向量的读取。设置为 `false` 时，查询遇到删除向量会报错并失败。没有会话的查询（例如后台任务）改为遵循 FE 配置项 `enable_iceberg_v3_deletion_vector_without_session`。
+* 默认值：false
 * 类型：Boolean
 * 作用域：Session、Global
 

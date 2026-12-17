@@ -615,8 +615,8 @@ StarRocks は 2 種類の RF を提供します：ローカル RF とグロー�
 
 ### enable_iceberg_v3_deletion_vector
 
-* **説明**: Iceberg v3 のマージオンリード（merge-on-read）削除ベクトルの読み取りを有効にするかどうか。`false` に設定すると、削除ベクトルを検出したクエリはエラーで失敗します。
-* **デフォルト**: true
+* **説明**: Iceberg v3 のマージオンリード（merge-on-read）削除ベクトルの読み取りを有効にするかどうか。`false` に設定すると、削除ベクトルを検出したクエリはエラーで失敗します。バックグラウンドタスクなど、セッションなしで実行されるクエリは、代わりに FE 設定項目 `enable_iceberg_v3_deletion_vector_without_session` に従います。
+* **デフォルト**: false
 * **データ型**: Boolean
 * **スコープ**: Session、Global
 

@@ -38,10 +38,10 @@ StarRocks を使用して Iceberg からデータをクエリする際には、�
 
 | **ファイル形式** | **圧縮形式**                                   | **Iceberg テーブルバージョン**                                           |
 | --------------- | ---------------------------------------------- | ------------------------------------------------------------ |
-| Parquet         | SNAPPY, LZ4, ZSTD, GZIP, NO_COMPRESSION      | <ul><li>v1 テーブル: サポートされています。 </li><li>v2 テーブル: StarRocks v3.1 以降でサポートされており、これらの v2 テーブルに対するクエリは位置削除をサポートします。v3.1.10、v3.2.5、v3.3 およびそれ以降のバージョンでは、v2 テーブルに対するクエリは等価削除もサポートします。 </li><li>v3 テーブル: クエリはマージオンリード（merge-on-read）の削除ベクトル（v2 の位置削除ファイルを置き換える `deletion-vector-v1` Puffin blob）をサポートします。セッション変数 `enable_iceberg_v3_deletion_vector` で無効化できます。 </li></ul> |
-| ORC             | ZLIB, SNAPPY, LZO, LZ4, ZSTD, NO_COMPRESSION | <ul><li>v1 テーブル: サポートされています。 </li><li>v2 テーブル: StarRocks v3.0 以降でサポートされており、これらの v2 テーブルに対するクエリは位置削除をサポートします。v3.1.8、v3.2.3、v3.3 およびそれ以降のバージョンでは、v2 テーブルに対するクエリは等価削除もサポートします。 </li><li>v3 テーブル: クエリはマージオンリード（merge-on-read）の削除ベクトル（v2 の位置削除ファイルを置き換える `deletion-vector-v1` Puffin blob）をサポートします。セッション変数 `enable_iceberg_v3_deletion_vector` で無効化できます。 </li></ul> |
+| Parquet         | SNAPPY, LZ4, ZSTD, GZIP, NO_COMPRESSION      | <ul><li>v1 テーブル: サポートされています。 </li><li>v2 テーブル: StarRocks v3.1 以降でサポートされており、これらの v2 テーブルに対するクエリは位置削除をサポートします。v3.1.10、v3.2.5、v3.3 およびそれ以降のバージョンでは、v2 テーブルに対するクエリは等価削除もサポートします。 </li><li>v3 テーブル: クエリはマージオンリード（merge-on-read）の削除ベクトル（v2 の位置削除ファイルを置き換える `deletion-vector-v1` Puffin blob）をサポートします。デフォルトでは無効で、セッション変数 `enable_iceberg_v3_deletion_vector` で有効化します。 </li></ul> |
+| ORC             | ZLIB, SNAPPY, LZO, LZ4, ZSTD, NO_COMPRESSION | <ul><li>v1 テーブル: サポートされています。 </li><li>v2 テーブル: StarRocks v3.0 以降でサポートされており、これらの v2 テーブルに対するクエリは位置削除をサポートします。v3.1.8、v3.2.3、v3.3 およびそれ以降のバージョンでは、v2 テーブルに対するクエリは等価削除もサポートします。 </li><li>v3 テーブル: クエリはマージオンリード（merge-on-read）の削除ベクトル（v2 の位置削除ファイルを置き換える `deletion-vector-v1` Puffin blob）をサポートします。デフォルトでは無効で、セッション変数 `enable_iceberg_v3_deletion_vector` で有効化します。 </li></ul> |
 
-v3 の削除ベクトルを読み取るには、FE と BE/CN の両方のノードがこの機能をサポートしている必要があります。[アップグレード手順](../../../deployment/manage_deployment/upgrade.md)に従い、すべての BE/CN ノードをアップグレードしてから FE ノードをアップグレードしてください。
+v3 の削除ベクトルの読み取りはデフォルトで無効です。有効にするには、セッション変数 `enable_iceberg_v3_deletion_vector` を `true` に設定します。バックグラウンドタスクなどセッションなしで実行されるクエリは、FE 設定項目 `enable_iceberg_v3_deletion_vector_without_session`（デフォルトは `false`）に従います。v3 の削除ベクトルを読み取るには、FE と BE/CN の両方のノードがこの機能をサポートしている必要があります。[アップグレード手順](../../../deployment/manage_deployment/upgrade.md)に従い、すべての BE/CN ノードをアップグレードしてから FE ノードをアップグレードしてください。
 
 ## 統合準備
 

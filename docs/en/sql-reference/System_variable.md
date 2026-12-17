@@ -750,8 +750,8 @@ Default value: `true`, which means global RF is enabled. If this feature is disa
 
 ### enable_iceberg_v3_deletion_vector
 
-* **Description**: Whether to enable reading Iceberg v3 merge-on-read deletion vectors. When set to `false`, queries that encounter deletion vectors fail with an error.
-* **Default**: true
+* **Description**: Whether to enable reading Iceberg v3 merge-on-read deletion vectors. When set to `false`, queries that encounter deletion vectors fail with an error. Queries that run without a session, such as background tasks, follow the FE configuration item `enable_iceberg_v3_deletion_vector_without_session` instead.
+* **Default**: false
 * **Data type**: Boolean
 * **Scope**: Session, Global
 
