@@ -553,6 +553,14 @@ private:
 
 template <typename Op, LogicalType Type>
 struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Type>> {
+    // A result that fits the integer type but not the decimal precision of that type (for example, 1.2e38 in
+    // DECIMAL128, whose precision is 38) is an overflow too. This matters when the declared precision is capped at
+    // the maximum of the type, and is how the operators agree with CAST and the aggregate functions.
+    template <typename ResultType>
+    static inline bool out_of_precision(const ResultType& v) {
+        return v > get_max_decimal<ResultType>() || v < get_min_decimal<ResultType>();
+    }
+
     template <bool check_overflow, typename LType, typename RType, typename ResultType>
     static inline bool apply(const LType& l, const RType& r, ResultType* result) {
         [[maybe_unused]] static constexpr auto zero = ResultType(0);
@@ -603,6 +611,9 @@ struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Typ
             static_assert(is_decimal_op<Op>, "Invalid decimal binary operator");
         }
         if constexpr (check_overflow) {
+            if constexpr (is_add_op<Op> || is_sub_op<Op> || is_reverse_sub_op<Op> || is_mul_op<Op> || is_div_op<Op>) {
+                overflow = overflow || out_of_precision<ResultType>(*result);
+            }
             return overflow;
         } else {
             return false;
@@ -626,8 +637,8 @@ struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Typ
         const Wide wide_dividend = static_cast<Wide>(l) * static_cast<Wide>(scale_factor);
         Wide wide_quotient = 0;
         DecimalV3Arithmetics<Wide, false>::div_round(wide_dividend, static_cast<Wide>(r), &wide_quotient);
-        static const Wide max_value = static_cast<Wide>(get_max<ResultType>());
-        static const Wide min_value = static_cast<Wide>(get_min<ResultType>());
+        static const Wide max_value = static_cast<Wide>(get_max_decimal<ResultType>());
+        static const Wide min_value = static_cast<Wide>(get_min_decimal<ResultType>());
         const bool overflow = wide_quotient > max_value || wide_quotient < min_value;
         *result = static_cast<ResultType>(wide_quotient);
         if constexpr (check_overflow) {

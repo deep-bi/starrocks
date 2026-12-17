@@ -146,6 +146,7 @@ set(EXEC_FILES
         ./exprs/agg/agg_compressed_key_test.cpp
         ./exprs/arithmetic_expr_test.cpp
         ./exprs/arithmetic_operation_test.cpp
+        ./exprs/decimal_precision_check_test.cpp
         ./exprs/array_element_expr_test.cpp
         ./exprs/decimal_binary_function_test.cpp
         ./exprs/array_expr_test.cpp

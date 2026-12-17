@@ -342,6 +342,7 @@ TEST_F(DecimalAggOverflowTest, sum_sliding_frame_recovers_after_the_overflowing_
 
     State state(null_ctx(), func);
     ColumnPtr result = result_column();
+    result->resize(5); // as the Analytor does before get_values(): the window result column is pre-sized
     const int64_t partition_start = 0;
     const int64_t partition_end = values.size();
     for (int64_t row = 0; row < partition_end; ++row) {
@@ -373,6 +374,7 @@ TEST_F(DecimalAggOverflowTest, sum_sliding_frame_stays_null_while_the_overflowin
 
     State state(null_ctx(), func);
     ColumnPtr result = result_column();
+    result->resize(3); // as the Analytor does before get_values(): the window result column is pre-sized
     for (int64_t row = 0; row < 3; ++row) {
         func->update_state_removable_cumulatively(null_ctx(), state.get(), &raw, row, 0, 3, -2, 0, false, false, false);
         func->get_values(null_ctx(), state.get(), result.get(), row, row + 1);
@@ -391,6 +393,7 @@ TEST_F(DecimalAggOverflowTest, sum_sliding_frame_with_a_transient_overflow_is_no
 
     State state(error_ctx(), func);
     ColumnPtr result = result_column();
+    result->resize(3); // as the Analytor does before get_values(): the window result column is pre-sized
     for (int64_t row = 0; row < 3; ++row) {
         func->update_state_removable_cumulatively(error_ctx(), state.get(), &raw, row, 0, 3, -1, 0, false, false,
                                                   false);
@@ -411,6 +414,7 @@ TEST_F(DecimalAggOverflowTest, sum_window_frame_exceeding_precision_in_error_mod
     State state(error_ctx(), func);
     func->update_batch_single_state_with_frame(error_ctx(), state.get(), &raw, 0, 2, 0, 2);
     ColumnPtr result = result_column();
+    result->resize(1); // as the Analytor does before get_values(): the window result column is pre-sized
     func->get_values(error_ctx(), state.get(), result.get(), 0, 1);
     ASSERT_TRUE(error_ctx()->has_error());
 }
@@ -424,6 +428,7 @@ TEST_F(DecimalAggOverflowTest, sum_window_frame_exceeding_precision_is_null) {
     State state(null_ctx(), func);
     func->update_batch_single_state_with_frame(null_ctx(), state.get(), &raw, 0, 2, 0, 2);
     ColumnPtr result = result_column();
+    result->resize(1); // as the Analytor does before get_values(): the window result column is pre-sized
     func->get_values(null_ctx(), state.get(), result.get(), 0, 1);
     ASSERT_TRUE(is_null(result, 0));
 }
@@ -508,6 +513,7 @@ TEST_F(DecimalAggOverflowTest, avg_sliding_frame_recovers_after_the_overflowing_
 
     State state(null_ctx(), func);
     ColumnPtr result = result_column();
+    result->resize(4); // as the Analytor does before get_values(): the window result column is pre-sized
     for (int64_t row = 0; row < 4; ++row) {
         func->update_state_removable_cumulatively(null_ctx(), state.get(), &raw, row, 0, 4, -1, 0, false, false, false);
         func->get_values(null_ctx(), state.get(), result.get(), row, row + 1);
