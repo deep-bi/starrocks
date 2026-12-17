@@ -1063,7 +1063,7 @@ public class StmtExecutor {
 
                 int retryTime = Config.max_query_retry_time;
                 ExecuteExceptionHandler.RetryContext retryContext =
-                        new ExecuteExceptionHandler.RetryContext(0, execPlan, context, parsedStmt);
+                        new ExecuteExceptionHandler.RetryContext(0, execPlan, context, parsedStmt, this);
                 for (int i = 0; i < retryTime; i++) {
                     boolean needRetry = false;
                     retryContext.setRetryTime(i);
@@ -1078,6 +1078,10 @@ public class StmtExecutor {
                     try {
                         //reset query id for each retry
                         if (i > 0) {
+                            // A KILL that landed after the check below must not start another attempt.
+                            if (ExecuteExceptionHandler.isCancelled(retryContext)) {
+                                throw new StarRocksException("Query has been cancelled");
+                            }
                             uuid = UUIDUtil.genUUID();
                             LOG.info("transfer QueryId: {} to {}", DebugUtil.printId(context.getQueryId()),
                                     DebugUtil.printId(uuid));
@@ -1096,7 +1100,10 @@ public class StmtExecutor {
                         ExecuteExceptionHandler.handle(e, retryContext);
                         // sync lastExecPlan in case rebuildExecPlan produced a new plan
                         lastExecPlan = retryContext.getExecPlan();
-                        if (!context.getMysqlChannel().isSend()) {
+                        // Once part of the result went out, another attempt would send it again. A KILL during
+                        // the handling must not start another attempt either.
+                        if (!ExecuteExceptionHandler.hasStartedResultOutput(context, this)
+                                && !ExecuteExceptionHandler.isCancelled(retryContext)) {
                             String originStmt;
                             if (parsedStmt.getOrigStmt() != null) {
                                 originStmt = parsedStmt.getOrigStmt().originStmt;
@@ -3924,6 +3931,10 @@ public class StmtExecutor {
 
     public List<ByteBuffer> getProxyResultBuffer() {
         return proxyResultBuffer;
+    }
+
+    public HttpResultSender getHttpResultSender() {
+        return httpResultSender;
     }
 
     // scenes can execute in FE should meet all these requirements:

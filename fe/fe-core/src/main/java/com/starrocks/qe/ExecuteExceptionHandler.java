@@ -31,6 +31,8 @@ import com.starrocks.connector.ConnectorMetadata;
 import com.starrocks.connector.exception.GlobalDictNotMatchException;
 import com.starrocks.connector.exception.RemoteFileNotFoundException;
 import com.starrocks.connector.statistics.ConnectorTableColumnKey;
+import com.starrocks.http.HttpConnectContext;
+import com.starrocks.http.HttpResultSender;
 import com.starrocks.planner.DeltaLakeScanNode;
 import com.starrocks.planner.HdfsScanNode;
 import com.starrocks.planner.HudiScanNode;
@@ -38,6 +40,7 @@ import com.starrocks.planner.IcebergScanNode;
 import com.starrocks.planner.RangeColocateUnalignedException;
 import com.starrocks.planner.ScanNode;
 import com.starrocks.planner.SlotId;
+import com.starrocks.qe.scheduler.Coordinator;
 import com.starrocks.rpc.RpcException;
 import com.starrocks.server.CatalogMgr;
 import com.starrocks.server.GlobalStateMgr;
@@ -56,12 +59,15 @@ import com.starrocks.thrift.TStatusCode;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -387,36 +393,105 @@ public class ExecuteExceptionHandler {
     // from the edit log. Plan again at once and the new plan can carry the same old version.
     private static void handleDictionaryVersionNotFound(StarRocksException e, RetryContext context, Matcher matcher)
             throws Exception {
-        // Rows already went to the client, so the query cannot run again. Do not make it wait first.
-        if (context.connectContext.getMysqlChannel().isSend()) {
+        long start = System.nanoTime();
+        // The version and the id are both in the error, or both missing.
+        Long plannedVersion = matcher.group(1) == null ? null : Long.valueOf(matcher.group(1));
+        Long dictionaryId = matcher.group(2) == null ? null : Long.valueOf(matcher.group(2));
+        DictionaryWaitOutcome outcome = waitForDictionaryRetry(context, plannedVersion, dictionaryId);
+        long waitedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        LOG.warn("dictionary version not found on a node, dictionary id: {}, planned version: {}, outcome: {}, " +
+                        "waited: {} ms, query id: {}, attempt: {}", dictionaryId, plannedVersion, outcome, waitedMs,
+                DebugUtil.printId(context.connectContext.getExecutionId()), context.retryTime + 1);
+        Tracers.record(Tracers.Module.SCHEDULER, "DictionaryVersion.RETRY",
+                String.format("attempt=%d, dictionary=%s, version=%s, outcome=%s, waited_ms=%d",
+                        context.retryTime + 1, dictionaryId, plannedVersion, outcome, waitedMs));
+        // A new plan would carry the same version and fail the same way, for example when a restarted CN
+        // has no copy of the dictionary at all.
+        if (!outcome.retries()) {
             throw e;
         }
-        if (matcher.group(1) != null) {
-            long plannedVersion = Long.parseLong(matcher.group(1));
-            long dictionaryId = Long.parseLong(matcher.group(2));
-            boolean versionMoved;
+        rebuildExecPlan(e, context);
+    }
+
+    private static DictionaryWaitOutcome waitForDictionaryRetry(RetryContext context, Long plannedVersion,
+                                                                Long dictionaryId) {
+        // Part of the result already went out, so the query cannot run again. Do not make it wait first.
+        if (hasStartedResultOutput(context.connectContext, context.executor)) {
+            return DictionaryWaitOutcome.OUTPUT_STARTED;
+        }
+        // The failed attempt no longer needs its query-queue slot, so free it before the wait.
+        // Unregistering the coordinator after the retry releases the slots again, which does nothing.
+        Coordinator failed = context.executor == null ? null : context.executor.getCoordinator();
+        if (failed != null) {
+            failed.onReleaseSlots();
+        }
+        // Without a version in the error (the BE text changed), retry without the wait. The log line shows it.
+        DictionaryWaitOutcome outcome = DictionaryWaitOutcome.NO_VERSION_IN_ERROR;
+        if (plannedVersion != null) {
             try {
                 // If the lookup times out, the FE does not know the state, so it plans again without a wait.
                 Dictionary dictionary = GlobalStateMgr.getCurrentState().getDictionaryMgr()
                         .tryGetDictionaryById(dictionaryId, DICTIONARY_LOOKUP_TIMEOUT_MS);
-                versionMoved = waitForNewDictionaryVersion(dictionary, plannedVersion,
+                outcome = waitForNewDictionaryVersion(dictionary, plannedVersion,
                         GlobalStateMgr.getCurrentState().isLeader(), Config.dictionary_version_retry_wait_ms,
-                        context.connectContext::isStatementCancelled);
+                        () -> isCancelled(context), System::nanoTime, Thread::sleep);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
-                throw e;
-            }
-            // A new plan would carry the same version and fail the same way, for example
-            // when a restarted CN has no copy of the dictionary at all.
-            if (!versionMoved) {
-                throw e;
+                return DictionaryWaitOutcome.CANCELLED;
             }
         }
-        // KILL only sets a flag and cancels the failed coordinator, so a kill during the wait shows up only here.
-        if (context.connectContext.isStatementCancelled()) {
-            throw e;
+        // KILL only sets a flag and cancels the failed coordinator. The retry loop checks it again after
+        // handle() returns; checking here as well skips the replan.
+        return outcome.retries() && isCancelled(context) ? DictionaryWaitOutcome.CANCELLED : outcome;
+    }
+
+    static boolean isCancelled(RetryContext context) {
+        return context.connectContext.isStatementCancelled()
+                || (context.executor != null && context.executor.isCancelled());
+    }
+
+    // Part of the result is already with the client or on its way: MySQL packets, flushed or still in the
+    // send buffer, HTTP result metadata, or rows buffered for the FE that forwarded the query.
+    // The HTTP header and connection ID are shared across attempts.
+    static boolean hasStartedResultOutput(ConnectContext connectContext, StmtExecutor executor) {
+        if (connectContext.getMysqlChannel().isSend()) {
+            return true;
         }
-        rebuildExecPlan(e, context);
+        if (connectContext instanceof HttpConnectContext) {
+            HttpResultSender httpResultSender = executor == null ? null : executor.getHttpResultSender();
+            // Without the sender we cannot tell whether metadata has been sent, so the header counts.
+            if (httpResultSender == null ? ((HttpConnectContext) connectContext).getSendDate()
+                    : httpResultSender.hasStartedResultOutput()) {
+                return true;
+            }
+        }
+        List<ByteBuffer> proxyResultBuffer = executor == null ? null : executor.getProxyResultBuffer();
+        return proxyResultBuffer != null && !proxyResultBuffer.isEmpty();
+    }
+
+    @VisibleForTesting
+    enum DictionaryWaitOutcome {
+        // A new plan can use another version.
+        VERSION_MOVED,
+        // The FE does not know the dictionary, or the lookup timed out on a busy lock (then waited is about
+        // DICTIONARY_LOOKUP_TIMEOUT_MS), so the new plan finds out.
+        UNKNOWN_DICTIONARY,
+        // The error text has no version and id to wait for.
+        NO_VERSION_IN_ERROR,
+        // No refresh commits from the planned version, so the version cannot move soon.
+        NO_REFRESH_COMMITTING,
+        TIMED_OUT,
+        CANCELLED,
+        OUTPUT_STARTED;
+
+        boolean retries() {
+            return this == VERSION_MOVED || this == UNKNOWN_DICTIONARY || this == NO_VERSION_IN_ERROR;
+        }
+    }
+
+    @VisibleForTesting
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
     }
 
     @VisibleForTesting
@@ -427,30 +502,48 @@ public class ExecuteExceptionHandler {
     @VisibleForTesting
     static final long DICTIONARY_REPLAY_GRACE_MS = 500;
 
-    // Returns true if a new plan can use another version: the version moved, or the FE does not know
-    // the dictionary, so the new plan finds out.
-    // A CN switches to the new version only during COMMITTING. While the data still loads, the error means
-    // that the CN has no copy at all, so a wait does not help.
     @VisibleForTesting
-    static boolean waitForNewDictionaryVersion(Dictionary dictionary, long plannedVersion, boolean isLeader,
-                                               long timeoutMs, BooleanSupplier isCancelled)
+    static final long DICTIONARY_POLL_INTERVAL_MS = 20;
+
+    // A CN switches to the new version only during COMMITTING. While the data still loads, the error means
+    // that the CN has no copy at all, so a wait does not help. Measures time with a monotonic clock, so a
+    // step of the system clock does not stretch or cut the wait.
+    @VisibleForTesting
+    static DictionaryWaitOutcome waitForNewDictionaryVersion(Dictionary dictionary, long plannedVersion,
+                                                             boolean isLeader, long timeoutMs,
+                                                             BooleanSupplier isCancelled, LongSupplier nanoClock,
+                                                             Sleeper sleeper)
             throws InterruptedException {
         if (dictionary == null) {
-            return true;
+            return DictionaryWaitOutcome.UNKNOWN_DICTIONARY;
         }
-        long start = System.currentTimeMillis();
-        long deadline = start + timeoutMs;
-        long idleDeadline = isLeader ? start : start + Math.min(timeoutMs, DICTIONARY_REPLAY_GRACE_MS);
+        long timeoutNs = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        long graceNs = isLeader ? 0 : TimeUnit.MILLISECONDS.toNanos(DICTIONARY_REPLAY_GRACE_MS);
+        long start = nanoClock.getAsLong();
+        DictionaryWaitOutcome stop;
         while (true) {
-            long now = System.currentTimeMillis();
+            // Read the state before the version: a commit that finishes in between then shows as a moved version.
             boolean committing = dictionary.isCommittingFromVersion(plannedVersion);
-            if (!dictionary.plansWithVersion(plannedVersion) || isCancelled.getAsBoolean()
-                    || now >= deadline || (!committing && now >= idleDeadline)) {
+            if (!dictionary.plansWithVersion(plannedVersion)) {
+                return DictionaryWaitOutcome.VERSION_MOVED;
+            }
+            long elapsedNs = nanoClock.getAsLong() - start;
+            if (isCancelled.getAsBoolean()) {
+                stop = DictionaryWaitOutcome.CANCELLED;
                 break;
             }
-            Thread.sleep(20);
+            if (elapsedNs >= timeoutNs) {
+                stop = DictionaryWaitOutcome.TIMED_OUT;
+                break;
+            }
+            if (!committing && elapsedNs >= graceNs) {
+                stop = DictionaryWaitOutcome.NO_REFRESH_COMMITTING;
+                break;
+            }
+            sleeper.sleep(DICTIONARY_POLL_INTERVAL_MS);
         }
-        return !dictionary.plansWithVersion(plannedVersion);
+        // The version can move between the last check and the decision.
+        return dictionary.plansWithVersion(plannedVersion) ? stop : DictionaryWaitOutcome.VERSION_MOVED;
     }
 
     public static class RetryContext {
@@ -462,12 +555,22 @@ public class ExecuteExceptionHandler {
 
         private StatementBase parsedStmt;
 
+        // The executor that runs the retry loop. connectContext.getExecutor() can be another one: an internal
+        // executor, such as the one for SET @v = (SELECT ...), runs on the caller's context.
+        private StmtExecutor executor;
+
         public RetryContext(int retryTime, ExecPlan execPlan, ConnectContext connectContext,
                             StatementBase parsedStmt) {
+            this(retryTime, execPlan, connectContext, parsedStmt, null);
+        }
+
+        public RetryContext(int retryTime, ExecPlan execPlan, ConnectContext connectContext,
+                            StatementBase parsedStmt, StmtExecutor executor) {
             this.retryTime = retryTime;
             this.execPlan = execPlan;
             this.connectContext = connectContext;
             this.parsedStmt = parsedStmt;
+            this.executor = executor;
         }
 
         public void prepareRetry() {

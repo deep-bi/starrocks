@@ -86,12 +86,16 @@ import mockit.Mocked;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 public class StmtExecutorTest {
     private static class DummyPlanNode extends PlanNode {
@@ -1734,5 +1738,105 @@ public class StmtExecutorTest {
         } finally {
             Config.max_query_retry_time = oldRetryTime;
         }
+    }
+
+    /**
+     * Runs SELECT 1 with max_query_retry_time = 2. The first attempt fails with an error that is retried
+     * (a node went down), right after {@code beforeFailure} ran. Returns the attempts and the error message.
+     */
+    private static Pair<Integer, String> runWithAFailedFirstAttempt(DefaultCoordinator coordinator,
+                                                                    Consumer<StmtExecutor> beforeFailure)
+            throws Exception {
+        int oldRetryTime = Config.max_query_retry_time;
+        Config.max_query_retry_time = 2;
+        try {
+            ConnectContext ctx = UtFrameUtils.createDefaultCtx();
+            ConnectContext.threadLocalInfo.set(ctx);
+            UUID queryId = UUIDUtil.genUUID();
+            ctx.setQueryId(queryId);
+            ctx.setExecutionId(UUIDUtil.toTUniqueId(queryId));
+            ctx.getSessionVariable().setEnableConstantExecuteInFE(false);
+            StatementBase stmt = SqlParser.parseSingleStatement("SELECT 1", SqlModeHelper.MODE_DEFAULT);
+            StmtExecutor executor = new StmtExecutor(ctx, stmt);
+            new MockUp<StmtExecutor>() {
+                @Mock
+                public boolean isForwardToLeader() {
+                    return false;
+                }
+            };
+            new MockUp<WarehouseMetricMgr>() {
+                @Mock
+                public static void increaseUnfinishedQueries(Long warehouseId, Long delta) {
+                }
+            };
+            new MockUp<StatementPlanner>() {
+                @Mock
+                public static ExecPlan plan(StatementBase ignoredStmt, ConnectContext ignoredCtx) {
+                    return buildMinimalExecPlan(1);
+                }
+            };
+            new MockUp<DefaultCoordinator.Factory>() {
+                @Mock
+                public DefaultCoordinator createQueryScheduler(ConnectContext context, List<PlanFragment> fragments,
+                                                               List<ScanNode> scanNodes, TDescriptorTable descTable,
+                                                               ExecPlan plan) {
+                    return coordinator;
+                }
+            };
+            AtomicInteger attempts = new AtomicInteger();
+            new MockUp<DefaultCoordinator>() {
+                @Mock
+                public void execWithQueryDeployExecutor(ConnectContext context) {
+                }
+
+                @Mock
+                public RowBatch getNext() throws Exception {
+                    if (attempts.incrementAndGet() == 1) {
+                        beforeFailure.accept(executor);
+                        throw new StarRocksException(InternalErrorCode.CANCEL_NODE_NOT_ALIVE_ERR,
+                                "Backend node not found. Check if any backend node is down.");
+                    }
+                    return new RowBatch();
+                }
+            };
+            executor.execute();
+            return Pair.create(attempts.get(), ctx.getState().getErrorMessage());
+        } finally {
+            Config.max_query_retry_time = oldRetryTime;
+        }
+    }
+
+    @Test
+    public void testNoRetryOnceResultPacketsAreBuffered(@Mocked DefaultCoordinator coordinator) throws Exception {
+        // Not flushed yet, but the packet took a sequence id, so a second response would be out of order.
+        Pair<Integer, String> result = runWithAFailedFirstAttempt(coordinator, executor -> {
+            try {
+                ConnectContext.get().getMysqlChannel().sendOnePacket(ByteBuffer.wrap(new byte[] {0}));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        Assertions.assertEquals(1, result.first);
+    }
+
+    @Test
+    public void testNoRetryAfterAKill(@Mocked DefaultCoordinator coordinator) throws Exception {
+        Pair<Integer, String> result = runWithAFailedFirstAttempt(coordinator, executor -> executor.cancel("kill"));
+        Assertions.assertEquals(1, result.first);
+        // The loop stopped right after the failure, so the client gets the error of the failed attempt.
+        Assertions.assertTrue(result.second.contains("Backend node not found"), result.second);
+    }
+
+    @Test
+    public void testNoRetryAfterAKillBeforeTheNextAttempt(@Mocked DefaultCoordinator coordinator) throws Exception {
+        // The KILL lands while the loop gets the compute resource for the next attempt.
+        Pair<Integer, String> result = runWithAFailedFirstAttempt(coordinator, executor -> new MockUp<ConnectContext>() {
+            @Mock
+            public void ensureCurrentComputeResourceAvailable() {
+                executor.cancel("kill");
+            }
+        });
+        Assertions.assertEquals(1, result.first);
+        Assertions.assertTrue(result.second.contains("Query has been cancelled"), result.second);
     }
 }

@@ -235,7 +235,7 @@ Starting from version 3.3.0, the system defaults to refreshing one partition at 
 - Unit: Milliseconds
 - Is mutable: Yes
 - Description: When `enable_dictionary_version_retry` is set to `true`, the maximum time to wait for a dictionary refresh to finish before planning a query again after it failed because a BE or CN no longer has the dictionary version that the query was planned with. `0` means that the query does not wait. If the FE still plans with the old dictionary version after the wait, the query fails without a retry. A killed query stops waiting immediately.
-- Introduced in: -
+- Introduced in: 4.1.7-deepbi2
 
 ### `dynamic_partition_check_interval_seconds`
 
@@ -324,8 +324,8 @@ Starting from version 3.3.0, the system defaults to refreshing one partition at 
 - Type: Boolean
 - Unit: -
 - Is mutable: Yes
-- Description: Whether to plan a query again and retry it when it fails because a BE or CN no longer has the dictionary version that the query was planned with (error message `can not found dictionary by verison`). This happens when a dictionary refresh switches a node to a new version after the query is planned. When this item is set to `false`, such a query fails immediately. The number of retries is limited by `max_query_retry_time`, and the wait before each retry by `dictionary_version_retry_wait_ms`.
-- Introduced in: -
+- Description: Whether to plan a query again and retry it when it fails because a BE or CN no longer has the dictionary version that the query was planned with (error message `can not found dictionary by verison`). This happens when a dictionary refresh switches a node to a new version after the query is planned. When this item is set to `false`, such a query fails immediately. The number of retries is limited by `max_query_retry_time`, and the wait before each retry by `dictionary_version_retry_wait_ms`. Applies only to SELECT statements: INSERT, CREATE TABLE AS SELECT, Arrow Flight SQL queries and short-circuit point queries still fail immediately. A query that has started to return its result is not retried.
+- Introduced in: 4.1.7-deepbi2
 
 ### `enable_experimental_mv`
 

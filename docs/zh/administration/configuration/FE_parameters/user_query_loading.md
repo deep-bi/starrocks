@@ -235,7 +235,7 @@ ADMIN SET FRONTEND CONFIG ("key" = "value");
 - 单位: 毫秒
 - 是否可变: Yes
 - 描述: 当 `enable_dictionary_version_retry` 设置为 `true` 时，如果查询因 BE 或 CN 上已不存在规划该查询时使用的字典版本而失败，该查询在重新规划之前等待字典刷新完成的最长时间。`0` 表示不等待。如果等待结束后 FE 仍使用旧的字典版本进行规划，则查询直接失败，不再重试。被 Kill 的查询会立即停止等待。
-- 引入版本: -
+- 引入版本: 4.1.7-deepbi2
 
 ### `dynamic_partition_check_interval_seconds`
 
@@ -324,8 +324,8 @@ ADMIN SET FRONTEND CONFIG ("key" = "value");
 - 类型: Boolean
 - 单位: -
 - 是否可变: Yes
-- 描述: 当查询因 BE 或 CN 上已不存在规划该查询时使用的字典版本而失败时（错误信息 `can not found dictionary by verison`），是否重新规划并重试该查询。字典刷新在查询规划之后将节点切换到新版本时会出现这种情况。当此项设置为 `false` 时，此类查询会立即失败。重试次数受 `max_query_retry_time` 限制，每次重试前的等待时间受 `dictionary_version_retry_wait_ms` 限制。
-- 引入版本: -
+- 描述: 当查询因 BE 或 CN 上已不存在规划该查询时使用的字典版本而失败时（错误信息 `can not found dictionary by verison`），是否重新规划并重试该查询。字典刷新在查询规划之后将节点切换到新版本时会出现这种情况。当此项设置为 `false` 时，此类查询会立即失败。重试次数受 `max_query_retry_time` 限制，每次重试前的等待时间受 `dictionary_version_retry_wait_ms` 限制。仅适用于 SELECT 语句：INSERT、CREATE TABLE AS SELECT、Arrow Flight SQL 查询和短路点查询仍会立即失败。已开始返回结果的查询不会重试。
+- 引入版本: 4.1.7-deepbi2
 
 ### `enable_experimental_mv`
 

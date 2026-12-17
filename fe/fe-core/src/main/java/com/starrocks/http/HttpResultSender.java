@@ -61,31 +61,45 @@ public class HttpResultSender {
     private static final Logger LOG = LogManager.getLogger(HttpResultSender.class);
 
     private final HttpConnectContext context;
+    // Once metadata is queued, a retry could send rows for a different schema.
+    private boolean resultOutputStarted;
 
     public HttpResultSender(HttpConnectContext context) {
         this.context = context;
+    }
+
+    // The statement's retry loop runs the query again only while this is false.
+    public boolean hasStartedResultOutput() {
+        return resultOutputStarted;
     }
 
     // for select
     public RowBatch sendQueryResult(Coordinator coord, ExecPlan execPlan, String sql) throws Exception {
         RowBatch batch;
         ChannelHandlerContext nettyChannel = context.getNettyChannel();
-        // if some data already sent to client, when exception occurs,we just close the channel
-        context.setSendDate(true);
-        sendHeader(nettyChannel);
-        // write connectId
-        if (!context.isOnlyOutputResultRaw()) {
-            nettyChannel.write(JsonSerializer.getConnectId(context.getConnectionId()));
+        if (!context.getSendDate()) {
+            // Keep the connection ID available for KILL while waiting for the first row.
+            context.setSendDate(true);
+            sendHeader(nettyChannel);
+            if (!context.isOnlyOutputResultRaw()) {
+                nettyChannel.write(JsonSerializer.getConnectId(context.getConnectionId()));
+            }
+            nettyChannel.flush();
         }
-        // write column meta data
-        ByteBuf metaData = JsonSerializer.getMetaData(execPlan.getColNames(), execPlan.getOutputExprs());
-        nettyChannel.writeAndFlush(metaData);
 
         while (true) {
             batch = coord.getNext();
-            if (batch.getBatch() != null) {
-                writeResultBatch(batch.getBatch(), nettyChannel, coord, sql);
-                context.updateReturnRows(batch.getBatch().getRows().size());
+            TResultBatch resultBatch = batch.getBatch();
+            boolean hasRows = resultBatch != null && resultBatch.getRowsSize() > 0;
+            // A retry can change the plan. Send the schema of the attempt that supplies the rows or EOS.
+            if (!resultOutputStarted && (hasRows || batch.isEos())) {
+                ByteBuf metaData = JsonSerializer.getMetaData(execPlan.getColNames(), execPlan.getOutputExprs());
+                resultOutputStarted = true;
+                nettyChannel.writeAndFlush(metaData);
+            }
+            if (hasRows) {
+                writeResultBatch(resultBatch, nettyChannel, coord, sql);
+                context.updateReturnRows(resultBatch.getRowsSize());
             }
             if (batch.isEos()) {
                 if (!context.isOnlyOutputResultRaw()) {
