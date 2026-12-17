@@ -1134,7 +1134,7 @@ public class StmtExecutor {
 
                 int retryTime = Config.max_query_retry_time;
                 ExecuteExceptionHandler.RetryContext retryContext =
-                        new ExecuteExceptionHandler.RetryContext(0, execPlan, context, parsedStmt);
+                        new ExecuteExceptionHandler.RetryContext(0, execPlan, context, parsedStmt, this);
                 for (int i = 0; i < retryTime; i++) {
                     boolean needRetry = false;
                     retryContext.setRetryTime(i);
@@ -1155,7 +1155,7 @@ public class StmtExecutor {
                             // window still gets a fresh coordinator and is redeployed. This narrows the
                             // window rather than closing it -- cancel() and the coord handoff inside
                             // handleQueryStmt are still not atomic, which predates this path.
-                            if (isCancelled()) {
+                            if (ExecuteExceptionHandler.isCancelled(retryContext)) {
                                 throw new StarRocksException("Query has been cancelled");
                             }
                             uuid = UUIDUtil.genUUID();
@@ -1176,11 +1176,12 @@ public class StmtExecutor {
                         ExecuteExceptionHandler.handle(e, retryContext);
                         // sync lastExecPlan in case rebuildExecPlan produced a new plan
                         lastExecPlan = retryContext.getExecPlan();
-                        // Two things make a retry unsafe. Results already on the wire (isSend), and a
-                        // cancellation that has reached this statement: KILL QUERY or a closed client
+                        // Two things make a retry unsafe. Result output that has started, because another attempt would
+                        // send it again, and a cancellation that has reached this statement: KILL QUERY or a closed client
                         // sets `cancelled`, and without this check a retryable failure recorded before
                         // the KILL would still start a whole new execution of a query someone stopped.
-                        if (!context.getMysqlChannel().isSend() && !isCancelled()) {
+                        if (!ExecuteExceptionHandler.hasStartedResultOutput(context, this)
+                                && !ExecuteExceptionHandler.isCancelled(retryContext)) {
                             String originStmt;
                             if (parsedStmt.getOrigStmt() != null) {
                                 originStmt = parsedStmt.getOrigStmt().originStmt;
@@ -2147,6 +2148,11 @@ public class StmtExecutor {
         RowBatch batch = null;
         if (context instanceof HttpConnectContext) {
             batch = httpResultSender.sendQueryResult(coord, execPlan, parsedStmt.getOrigStmt().getOrigStmt());
+            // A failed fetch, as in the loop below.
+            if (batch.getStatus() != null && batch.getInternalErrorCode() != null) {
+                processQueryStatisticsFromResult(batch, execPlan, isOutfileQuery);
+                throw new StarRocksException(batch.getInternalErrorCode(), batch.getStatus().getErrorMsg());
+            }
         } else {
             final boolean isArrowFlight = context.isArrowFlightSql() && deploymentFinished != null;
             if (isArrowFlight && !isExplainAnalyze && !isOutfileQuery) {
@@ -4192,6 +4198,10 @@ public class StmtExecutor {
 
     public List<ByteBuffer> getProxyResultBuffer() {
         return proxyResultBuffer;
+    }
+
+    public HttpResultSender getHttpResultSender() {
+        return httpResultSender;
     }
 
     // scenes can execute in FE should meet all these requirements:
