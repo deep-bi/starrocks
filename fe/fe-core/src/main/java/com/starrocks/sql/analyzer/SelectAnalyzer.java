@@ -414,7 +414,12 @@ public class SelectAnalyzer {
                 return null;
             }
             // Slots bound to the order-by scope itself resolve to a select-list item, e.g. an alias.
-            if (Objects.equals(fieldId.getRelationId(), orderByScope.getRelationId())) {
+            // getColumnReferences() may hold the binding of an equal expression analyzed earlier, e.g. in
+            // WHERE, to the source scope, so also check where this ORDER BY slot was resolved.
+            FieldId orderByFieldId = analyzeState.getInstanceColumnReference(expr);
+            if (Objects.equals(fieldId.getRelationId(), orderByScope.getRelationId()) ||
+                    (orderByFieldId != null &&
+                            Objects.equals(orderByFieldId.getRelationId(), orderByScope.getRelationId()))) {
                 return null;
             }
             return outputFields.contains(fieldId) ? null : expr;

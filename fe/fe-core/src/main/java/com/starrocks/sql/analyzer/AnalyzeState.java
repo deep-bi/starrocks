@@ -25,6 +25,7 @@ import com.starrocks.sql.ast.expression.LimitElement;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -75,6 +76,13 @@ public class AnalyzeState {
     private final Map<Expr, FieldId> columnReferences = new HashMap<>();
 
     /**
+     * Mapping of each slotref instance to the fieldid it was last resolved to. columnReferences keeps the first
+     * fieldid of equal expressions, so an ORDER BY column that WHERE also references maps there to the source
+     * scope, not to the ORDER BY scope it was resolved in.
+     */
+    private final Map<Expr, FieldId> instanceColumnReferences = new IdentityHashMap<>();
+
+    /**
      * Non-deterministic functions should be mapped multiple times in the project,
      * which requires different hashes for each non-deterministic function,
      * so in Expression Analyzer, each non-deterministic function will be numbered to achieve different hash values.
@@ -95,10 +103,15 @@ public class AnalyzeState {
 
     public void addColumnReference(Expr e, FieldId fieldId) {
         this.columnReferences.computeIfAbsent(e, k -> fieldId);
+        this.instanceColumnReferences.put(e, fieldId);
     }
 
     public Map<Expr, FieldId> getColumnReferences() {
         return columnReferences;
+    }
+
+    public FieldId getInstanceColumnReference(Expr e) {
+        return instanceColumnReferences.get(e);
     }
 
     public Scope getOrderScope() {
