@@ -18,6 +18,7 @@ package com.starrocks.sql.plan;
 import com.google.common.collect.Lists;
 import com.starrocks.common.FeConstants;
 import com.starrocks.qe.SessionVariable;
+import com.starrocks.qe.SqlModeHelper;
 import com.starrocks.sql.analyzer.SemanticException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.stream.Stream;
@@ -295,6 +297,45 @@ class OrderByTest extends PlanTestBase {
                 "  |  <slot 4> : 4: v1\n" +
                 "  |  <slot 7> : abs(1: v1)\n" +
                 "  |  <slot 8> : abs(4: v1)");
+    }
+
+    // https://github.com/StarRocks/starrocks/issues/87358
+    // ORDER BY a column that the star selects and WHERE filters on. Without ONLY_FULL_GROUP_BY, the
+    // analyzer used to wrap the column in any_value() and planning failed on its missing statistics.
+    @ParameterizedTest
+    @ValueSource(longs = {SqlModeHelper.MODE_DEFAULT, 0L})
+    void testDistinctStarOrderByColumnInWhere(long sqlMode) throws Exception {
+        long savedSqlMode = connectContext.getSessionVariable().getSqlMode();
+        connectContext.getSessionVariable().setSqlMode(sqlMode);
+        try {
+            String plan = getFragmentPlan("select distinct t0.* from t0 join t1 on t0.v1 = t1.v4 " +
+                    "where t0.v2 between 1 and 10 order by t0.v2 desc limit 10");
+            assertContains(plan, "  8:TOP-N\n" +
+                    "  |  order by: <slot 2> 2: v2 DESC\n" +
+                    "  |  offset: 0\n" +
+                    "  |  limit: 10\n" +
+                    "  |  \n" +
+                    "  7:AGGREGATE (merge finalize)\n" +
+                    "  |  group by: 1: v1, 2: v2, 3: v3\n");
+            assertNotContains(plan, "any_value");
+
+            plan = getFragmentPlan("select distinct * from t0 where v2 >= 1 order by abs(v2)");
+            assertContains(plan, "  3:SORT\n" +
+                    "  |  order by: <slot 4> 4: abs ASC\n" +
+                    "  |  offset: 0\n" +
+                    "  |  \n" +
+                    "  2:Project\n" +
+                    "  |  <slot 1> : 1: v1\n" +
+                    "  |  <slot 2> : 2: v2\n" +
+                    "  |  <slot 3> : 3: v3\n" +
+                    "  |  <slot 4> : abs(2: v2)\n" +
+                    "  |  \n" +
+                    "  1:AGGREGATE (update finalize)\n" +
+                    "  |  group by: 1: v1, 2: v2, 3: v3\n");
+            assertNotContains(plan, "any_value");
+        } finally {
+            connectContext.getSessionVariable().setSqlMode(savedSqlMode);
+        }
     }
 
     @Test
