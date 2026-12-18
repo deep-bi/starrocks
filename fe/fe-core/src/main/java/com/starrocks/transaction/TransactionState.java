@@ -36,6 +36,7 @@ package com.starrocks.transaction;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
@@ -335,6 +336,12 @@ public class TransactionState implements Writable, GsonPreProcessable {
     // which tables and rollups it loaded.
     // tbl id -> (index ids)
     private final Map<Long, Set<Long>> loadedTblIndexes = Maps.newHashMap();
+
+    // Indexes a partition must carry when a load of this txn opens it after the initial open: the indexes of
+    // the schema the load sink sent, without the shadow indexes the BE leaves out (MODIFY COLUMN).
+    // Recorded at planning, not persisted.
+    // tbl id -> (index ids)
+    private final Map<Long, Set<Long>> incrementalOpenIndexIds = Maps.newConcurrentMap();
 
     // record some error msgs during the transaction operation.
     // this msg will be shown in show proc "/transactions/dbId/";
@@ -881,6 +888,16 @@ public class TransactionState implements Writable, GsonPreProcessable {
         indexIds.addAll(table.getIndexIdToMeta().keySet());
     }
 
+    public void setIncrementalOpenIndexIds(long tableId, Set<Long> indexIds) {
+        incrementalOpenIndexIds.put(tableId, ImmutableSet.copyOf(indexIds));
+    }
+
+    // null if no load sink recorded the indexes of the table
+    @Nullable
+    public Set<Long> getIncrementalOpenIndexIds(long tableId) {
+        return incrementalOpenIndexIds.get(tableId);
+    }
+
     public List<MaterializedIndex> getPartitionLoadedTblIndexes(long tableId, PhysicalPartition partition) {
         List<MaterializedIndex> loadedIndex;
         if (loadedTblIndexes.isEmpty()) {
@@ -1221,6 +1238,7 @@ public class TransactionState implements Writable, GsonPreProcessable {
             });
             tabletIdToTTabletLocation.clear();
             tableToPartitionNameToTPartition.clear();
+            incrementalOpenIndexIds.clear();
         } finally {
             writeUnlock();
         }

@@ -250,6 +250,14 @@ public class SchemaChangeJobV2 extends AlterJobV2 {
         this.indexes = indexes;
     }
 
+    // True if the job changes the table's indexes (for example ADD INDEX) and no shadow index has a shadow
+    // column, which a column type change (MODIFY COLUMN) adds.
+    public boolean isIndexChangeWithoutShadowColumns() {
+        return indexChange && indexSchemaMap.values().stream()
+                .flatMap(List::stream)
+                .noneMatch(Column::isShadowColumn);
+    }
+
     public long getStartTime() {
         return startTime;
     }
