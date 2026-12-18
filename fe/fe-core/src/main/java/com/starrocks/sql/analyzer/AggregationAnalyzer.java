@@ -143,9 +143,15 @@ public class AggregationAnalyzer {
              * to ensure that equal expressions can be parsed correctly
              */
             FieldId fieldId = analyzeState.getColumnReferences().get(node);
-            if (orderByScope != null &&
-                    Objects.equals(fieldId.getRelationId(), orderByScope.getRelationId())) {
-                return true;
+            if (orderByScope != null) {
+                // getColumnReferences() may hold the binding of an equal expression analyzed earlier, e.g. in
+                // WHERE, to the source scope, so also check where this ORDER BY expression was resolved.
+                FieldId orderByFieldId = analyzeState.getInstanceColumnReference(node);
+                if (Objects.equals(fieldId.getRelationId(), orderByScope.getRelationId()) ||
+                        (orderByFieldId != null &&
+                                Objects.equals(orderByFieldId.getRelationId(), orderByScope.getRelationId()))) {
+                    return true;
+                }
             }
 
             if (groupingFields.contains(fieldId)) {
