@@ -167,6 +167,33 @@ public class AnalyzeAggregateTest {
         analyzeFail("select distinct v1 from t0 having sum(v1) > 2");
     }
 
+    // https://github.com/StarRocks/starrocks/issues/87358
+    // The star puts the ORDER BY column in the DISTINCT output, so the query is valid even when WHERE also
+    // references that column.
+    @Test
+    public void testDistinctStarOrderByColumnInWhere() {
+        analyzeSuccess("select distinct * from t0 where v2 >= 1 order by v2 desc");
+        analyzeSuccess("select distinct t0.* from t0 where t0.v2 >= 1 order by t0.v2 desc");
+        analyzeSuccess("select distinct * from t0 where v2 >= 1 order by abs(v2)");
+        analyzeSuccess("select distinct t0.* from t0 join t1 on t0.v1 = t1.v4 " +
+                "where t0.v2 between 1 and 10 order by t0.v2 desc limit 10");
+        analyzeSuccess("select distinct a.* from t0 a join t1 b on a.v1 = b.v4 " +
+                "where a.v2 between 1 and 10 order by a.v2 desc limit 10");
+        analyzeSuccess("select distinct t0.* from t0 join t1 on t0.v1 = t1.v4 where t0.v1 > 0 order by t0.v1");
+        analyzeSuccess("select distinct t0.*, t1.v5 from t0 join t1 on t0.v1 = t1.v4 " +
+                "where t1.v5 > 0 and t0.v2 > 0 order by t1.v5, t0.v2");
+
+        // A column outside the DISTINCT output is still rejected, also when WHERE references it.
+        analyzeFail("select distinct t0.* from t0 join t1 on t0.v1 = t1.v4 where t1.v5 > 0 order by t1.v5",
+                "must be an aggregate expression or appear in GROUP BY clause");
+        analyzeFail("select distinct a.* from t0 a join t1 b on a.v1 = b.v4 where b.v5 > 0 order by b.v5",
+                "must be an aggregate expression or appear in GROUP BY clause");
+        analyzeFail("select distinct t0.* from t0 join t1 on t0.v1 = t1.v4 where t1.v5 > 0 order by abs(t1.v5)",
+                "must be an aggregate expression or appear in GROUP BY clause");
+        analyzeFail("select distinct v1 from t0 where v2 > 0 order by v2",
+                "must be an aggregate expression or appear in GROUP BY clause");
+    }
+
     @Test
     public void testDistinctWithAggFunc() {
         analyzeSuccess("select distinct v1, count(v2) from t0 group by v1");
