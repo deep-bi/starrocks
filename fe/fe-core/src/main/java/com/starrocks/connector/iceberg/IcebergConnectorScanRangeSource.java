@@ -24,6 +24,7 @@ import com.starrocks.catalog.IcebergTable;
 import com.starrocks.catalog.PartitionKey;
 import com.starrocks.catalog.Table;
 import com.starrocks.common.AnalysisException;
+import com.starrocks.common.Config;
 import com.starrocks.common.Pair;
 import com.starrocks.common.profile.Timer;
 import com.starrocks.common.profile.Tracers;
@@ -46,6 +47,7 @@ import com.starrocks.sql.ast.expression.LiteralExprFactory;
 import com.starrocks.sql.ast.expression.NullLiteral;
 import com.starrocks.thrift.TExpr;
 import com.starrocks.thrift.TExprMinMaxValue;
+import com.starrocks.thrift.THdfsFileFormat;
 import com.starrocks.thrift.THdfsPartition;
 import com.starrocks.thrift.THdfsScanRange;
 import com.starrocks.thrift.TIcebergDeleteFile;
@@ -308,6 +310,15 @@ public class IcebergConnectorScanRangeSource extends ConnectorScanRangeSource {
         }
     }
 
+    private static boolean isIcebergV3DeletionVectorEnabled() {
+        ConnectContext context = ConnectContext.get();
+        // Without a session (e.g. background metadata tasks) the FE config decides, and it is off by default.
+        if (context == null) {
+            return Config.enable_iceberg_v3_deletion_vector_without_session;
+        }
+        return context.getSessionVariable().enableIcebergV3DeletionVector();
+    }
+
     private List<TScanRangeLocations> buildScanRanges(FileScanTask task, Long partitionId) throws AnalysisException {
         THdfsScanRange hdfsScanRange = buildScanRange(task, task.file(), partitionId);
 
@@ -319,9 +330,27 @@ public class IcebergConnectorScanRangeSource extends ConnectorScanRangeSource {
             }
 
             if (ContentFileUtil.isDV(deleteFile)) {
-                throw new StarRocksConnectorException(
-                        "Iceberg V3 Deletion Vectors are not supported. " +
-                        "Table contains deletion vector file: " + deleteFile.path());
+                if (!isIcebergV3DeletionVectorEnabled()) {
+                    throw new StarRocksConnectorException(
+                            "Iceberg V3 Deletion Vectors are not supported when " +
+                            "enable_iceberg_v3_deletion_vector is disabled. " +
+                            "Table contains deletion vector file: " + deleteFile.path());
+                }
+                if (deleteFile.contentOffset() == null || deleteFile.contentSizeInBytes() == null) {
+                    throw new StarRocksConnectorException(
+                            "Iceberg deletion vector is missing content_offset or content_size_in_bytes: " +
+                            deleteFile.path());
+                }
+
+                TIcebergDeleteFile dv = new TIcebergDeleteFile();
+                dv.setFull_path(deleteFile.path().toString());
+                dv.setFile_format(THdfsFileFormat.PUFFIN);
+                dv.setFile_content(TIcebergFileContent.POSITION_DELETES);
+                dv.setLength(deleteFile.fileSizeInBytes());
+                dv.setContent_offset(deleteFile.contentOffset());
+                dv.setContent_size_in_bytes(deleteFile.contentSizeInBytes());
+                posDeleteFiles.add(dv);
+                continue;
             }
 
             TIcebergDeleteFile target = new TIcebergDeleteFile();

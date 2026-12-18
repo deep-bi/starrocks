@@ -17,6 +17,7 @@ package com.starrocks.connector.iceberg;
 import com.google.common.collect.Lists;
 import com.starrocks.catalog.Column;
 import com.starrocks.catalog.IcebergTable;
+import com.starrocks.common.Config;
 import com.starrocks.connector.RemoteFileInfoDefaultSource;
 import com.starrocks.connector.exception.StarRocksConnectorException;
 import com.starrocks.planner.PartitionIdGenerator;
@@ -24,6 +25,13 @@ import com.starrocks.planner.SlotDescriptor;
 import com.starrocks.planner.SlotId;
 import com.starrocks.planner.TupleDescriptor;
 import com.starrocks.planner.TupleId;
+import com.starrocks.qe.ConnectContext;
+import com.starrocks.qe.SessionVariable;
+import com.starrocks.thrift.THdfsFileFormat;
+import com.starrocks.thrift.THdfsScanRange;
+import com.starrocks.thrift.TIcebergDeleteFile;
+import com.starrocks.thrift.TIcebergFileContent;
+import com.starrocks.thrift.TScanRangeLocations;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.FileContent;
 import org.apache.iceberg.FileFormat;
@@ -33,6 +41,7 @@ import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.ContentFileUtil;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,7 +61,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Tests for handling unsupported Iceberg V3 features:
- * 1. Deletion Vectors (fail-fast)
+ * 1. Deletion Vectors (read support; opt-out via enable_iceberg_v3_deletion_vector)
  * 2. Extended Types (graceful degradation to UNKNOWN_TYPE)
  * 3. Multi-argument transforms (fail-fast)
  * 4. Table encryption (fail-fast)
@@ -60,6 +69,7 @@ import static org.mockito.Mockito.when;
 public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
 
     private TupleDescriptor tupleDescriptor;
+    private boolean savedDvWithoutSession;
 
     @BeforeEach
     public void setUp() {
@@ -75,6 +85,23 @@ public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
 
         tupleDescriptor.addSlot(idSlot);
         tupleDescriptor.addSlot(dataSlot);
+
+        // Deletion vector reads are off by default. Most tests here need them, so they start with a session that
+        // enables them. Tests of the flags build their own context.
+        savedDvWithoutSession = Config.enable_iceberg_v3_deletion_vector_without_session;
+        newSession(true);
+    }
+
+    @AfterEach
+    public void tearDown() {
+        ConnectContext.remove();
+        Config.enable_iceberg_v3_deletion_vector_without_session = savedDvWithoutSession;
+    }
+
+    private static void newSession(boolean dvEnabled) {
+        ConnectContext ctx = new ConnectContext();
+        ctx.getSessionVariable().setEnableIcebergV3DeletionVector(dvEnabled);
+        ctx.setThreadLocalInfo();
     }
 
     // ========== 1. Deletion Vectors ==========
@@ -92,26 +119,28 @@ public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
                 "Puffin position delete with referencedDataFile should be detected as DV");
     }
 
-    @Test
-    public void testDeletionVectorFailsFastInScanRanges() {
-        // Mock a DV delete file
+    private FileScanTask mockDataFileTaskWithDV() {
         DeleteFile dvDeleteFile = mock(DeleteFile.class);
         when(dvDeleteFile.content()).thenReturn(FileContent.POSITION_DELETES);
         when(dvDeleteFile.format()).thenReturn(FileFormat.PUFFIN);
         when(dvDeleteFile.referencedDataFile()).thenReturn("/path/to/data-a.parquet");
         when(dvDeleteFile.path()).thenReturn("/path/to/dv-file.puffin");
         when(dvDeleteFile.fileSizeInBytes()).thenReturn(100L);
+        when(dvDeleteFile.contentOffset()).thenReturn(4L);
+        when(dvDeleteFile.contentSizeInBytes()).thenReturn(40L);
         when(dvDeleteFile.specId()).thenReturn(0);
         when(dvDeleteFile.partition()).thenReturn(FILE_A.partition());
         when(dvDeleteFile.pos()).thenReturn(null);
 
-        // Mock a FileScanTask that includes the DV delete file
         FileScanTask taskWithDV = mock(FileScanTask.class);
         when(taskWithDV.file()).thenReturn(FILE_A);
         when(taskWithDV.deletes()).thenReturn(Lists.newArrayList(dvDeleteFile));
         when(taskWithDV.spec()).thenReturn(SPEC_A);
         when(taskWithDV.partition()).thenReturn(FILE_A.partition());
+        return taskWithDV;
+    }
 
+    private IcebergConnectorScanRangeSource newScanRangeSource() {
         List<Column> columns = new ArrayList<>();
         columns.add(new Column("id", INT));
         columns.add(new Column("data", VARCHAR));
@@ -123,7 +152,7 @@ public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
                 .setCatalogTableName("test_table")
                 .build();
 
-        IcebergConnectorScanRangeSource scanRangeSource = new IcebergConnectorScanRangeSource(
+        return new IcebergConnectorScanRangeSource(
                 icebergTable,
                 RemoteFileInfoDefaultSource.EMPTY,
                 IcebergMORParams.EMPTY,
@@ -132,16 +161,190 @@ public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
                 PartitionIdGenerator.of(),
                 false,
                 false);
+    }
 
-        // toScanRanges wraps exceptions: "build scan range failed" with cause containing DV message
-        StarRocksConnectorException ex = Assertions.assertThrows(
-                StarRocksConnectorException.class,
-                () -> scanRangeSource.toScanRanges(taskWithDV));
-        // The DV error is wrapped by toScanRanges, check either the message or the cause
-        boolean hasDvMessage = ex.getMessage().contains("Deletion Vectors are not supported") ||
-                (ex.getCause() != null && ex.getCause().getMessage().contains("Deletion Vectors are not supported"));
-        Assertions.assertTrue(hasDvMessage,
-                "Expected DV error message, got: " + ex.getMessage());
+    @Test
+    public void testDeletionVectorProducesPuffinScanRange() {
+        FileScanTask taskWithDV = mockDataFileTaskWithDV();
+        IcebergConnectorScanRangeSource scanRangeSource = newScanRangeSource();
+
+        List<TScanRangeLocations> ranges = scanRangeSource.toScanRanges(taskWithDV);
+        Assertions.assertEquals(1, ranges.size());
+
+        THdfsScanRange scanRange = ranges.get(0).getScan_range().getHdfs_scan_range();
+        Assertions.assertTrue(scanRange.isSetDelete_files(), "expected a deletion-vector delete file");
+        Assertions.assertEquals(1, scanRange.getDelete_files().size());
+
+        TIcebergDeleteFile df = scanRange.getDelete_files().get(0);
+        Assertions.assertEquals(THdfsFileFormat.PUFFIN, df.getFile_format());
+        Assertions.assertEquals(TIcebergFileContent.POSITION_DELETES, df.getFile_content());
+        Assertions.assertEquals("/path/to/dv-file.puffin", df.getFull_path());
+        Assertions.assertEquals(4L, df.getContent_offset());
+        Assertions.assertEquals(40L, df.getContent_size_in_bytes());
+    }
+
+    @Test
+    public void testDeletionVectorWithDeltaBinPathProducesPuffinScanRange() {
+        FileScanTask task = mockDataFileTaskWithDV();
+        DeleteFile deleteFile = task.deletes().get(0);
+        String path = "gs://bucket/table/deletion_vector_00000000-0000-0000-0000-000000000001.bin";
+        when(deleteFile.path()).thenReturn(path);
+        when(deleteFile.contentOffset()).thenReturn(101L);
+        when(deleteFile.contentSizeInBytes()).thenReturn(40L);
+        // UniForm exports the blob end as fileSizeInBytes, even for a shared .bin file.
+        when(deleteFile.fileSizeInBytes()).thenReturn(141L);
+
+        Assertions.assertTrue(ContentFileUtil.isDV(deleteFile));
+        List<TScanRangeLocations> ranges = newScanRangeSource().toScanRanges(task);
+        TIcebergDeleteFile emitted = ranges.get(0).getScan_range().getHdfs_scan_range().getDelete_files().get(0);
+        Assertions.assertEquals(THdfsFileFormat.PUFFIN, emitted.getFile_format());
+        Assertions.assertEquals(path, emitted.getFull_path());
+        Assertions.assertEquals(101L, emitted.getContent_offset());
+        Assertions.assertEquals(40L, emitted.getContent_size_in_bytes());
+        Assertions.assertEquals(141L, emitted.getLength());
+    }
+
+    @Test
+    public void testDeletionVectorWithoutOffsetFailsClearly() {
+        FileScanTask task = mockDataFileTaskWithDV();
+        when(task.deletes().get(0).contentOffset()).thenReturn(null);
+
+        StarRocksConnectorException exception = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> newScanRangeSource().toScanRanges(task));
+        Assertions.assertTrue(exception.getMessage().contains("missing content_offset or content_size_in_bytes"));
+        Assertions.assertTrue(exception.getMessage().contains("/path/to/dv-file.puffin"));
+    }
+
+    @Test
+    public void testDeletionVectorWithoutSizeFailsClearly() {
+        FileScanTask task = mockDataFileTaskWithDV();
+        when(task.deletes().get(0).contentSizeInBytes()).thenReturn(null);
+
+        StarRocksConnectorException exception = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> newScanRangeSource().toScanRanges(task));
+        Assertions.assertTrue(exception.getMessage().contains("missing content_offset or content_size_in_bytes"));
+        Assertions.assertTrue(exception.getMessage().contains("/path/to/dv-file.puffin"));
+    }
+
+    @Test
+    public void testDeletionVectorFailsFastWhenDisabled() {
+        ConnectContext ctx = new ConnectContext();
+        ctx.getSessionVariable().setEnableIcebergV3DeletionVector(false);
+        ctx.setThreadLocalInfo();
+        try {
+            FileScanTask taskWithDV = mockDataFileTaskWithDV();
+            IcebergConnectorScanRangeSource scanRangeSource = newScanRangeSource();
+
+            StarRocksConnectorException ex = Assertions.assertThrows(
+                    StarRocksConnectorException.class,
+                    () -> scanRangeSource.toScanRanges(taskWithDV));
+            boolean hasDvMessage = ex.getMessage().contains("Deletion Vectors are not supported") ||
+                    (ex.getCause() != null &&
+                            ex.getCause().getMessage().contains("Deletion Vectors are not supported"));
+            Assertions.assertTrue(hasDvMessage, "Expected DV error message, got: " + ex.getMessage());
+        } finally {
+            ConnectContext.remove();
+        }
+    }
+
+    @Test
+    public void testDeletionVectorFlagsDefaultToFalse() {
+        Assertions.assertFalse(new SessionVariable().enableIcebergV3DeletionVector());
+        // The default is false unless a test or an operator changed it; savedDvWithoutSession is the value at start.
+        Assertions.assertFalse(savedDvWithoutSession);
+    }
+
+    @Test
+    public void testDeletionVectorWithSessionFollowsSessionVariableAndIgnoresFeConfig() {
+        for (boolean sessionFlag : new boolean[] {false, true}) {
+            for (boolean feFlag : new boolean[] {false, true}) {
+                newSession(sessionFlag);
+                Config.enable_iceberg_v3_deletion_vector_without_session = feFlag;
+                FileScanTask task = mockDataFileTaskWithDV();
+                IcebergConnectorScanRangeSource source = newScanRangeSource();
+                String combination = "session=" + sessionFlag + ", fe config=" + feFlag;
+                if (sessionFlag) {
+                    Assertions.assertEquals(1, source.toScanRanges(task).size(), combination);
+                } else {
+                    StarRocksConnectorException ex = Assertions.assertThrows(StarRocksConnectorException.class,
+                            () -> source.toScanRanges(task), combination);
+                    Assertions.assertTrue(ex.getMessage().contains("enable_iceberg_v3_deletion_vector"), combination);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testDeletionVectorWithoutSessionFollowsFeConfig() {
+        ConnectContext.remove();
+
+        Config.enable_iceberg_v3_deletion_vector_without_session = false;
+        FileScanTask disabledTask = mockDataFileTaskWithDV();
+        IcebergConnectorScanRangeSource disabledSource = newScanRangeSource();
+        StarRocksConnectorException ex = Assertions.assertThrows(StarRocksConnectorException.class,
+                () -> disabledSource.toScanRanges(disabledTask));
+        Assertions.assertTrue(ex.getMessage().contains("enable_iceberg_v3_deletion_vector"));
+
+        Config.enable_iceberg_v3_deletion_vector_without_session = true;
+        Assertions.assertEquals(1, newScanRangeSource().toScanRanges(mockDataFileTaskWithDV()).size());
+    }
+
+    @Test
+    public void testDisabledDeletionVectorsDoNotAffectOtherDeletesOrTablesWithoutDVs() {
+        newSession(false);
+        Config.enable_iceberg_v3_deletion_vector_without_session = false;
+
+        // A v3 table without deletion vectors and a v2 table without deletes.
+        FileScanTask noDeletes = mock(FileScanTask.class);
+        when(noDeletes.file()).thenReturn(FILE_A);
+        when(noDeletes.deletes()).thenReturn(Lists.newArrayList());
+        when(noDeletes.spec()).thenReturn(SPEC_A);
+        when(noDeletes.partition()).thenReturn(FILE_A.partition());
+        List<TScanRangeLocations> plainRanges = newScanRangeSource().toScanRanges(noDeletes);
+        Assertions.assertEquals(1, plainRanges.size());
+        Assertions.assertFalse(plainRanges.get(0).getScan_range().getHdfs_scan_range().isSetDelete_files());
+
+        // v2 position deletes (Parquet and ORC) and equality deletes.
+        DeleteFile parquetPosDelete = FileMetadata.deleteFileBuilder(SPEC_A)
+                .ofPositionDeletes()
+                .withPath("/path/to/pos-deletes.parquet")
+                .withFormat(FileFormat.PARQUET)
+                .withFileSizeInBytes(10)
+                .withPartitionPath("data_bucket=0")
+                .withRecordCount(1)
+                .build();
+        DeleteFile orcPosDelete = FileMetadata.deleteFileBuilder(SPEC_A)
+                .ofPositionDeletes()
+                .withPath("/path/to/pos-deletes.orc")
+                .withFormat(FileFormat.ORC)
+                .withFileSizeInBytes(10)
+                .withPartitionPath("data_bucket=0")
+                .withRecordCount(1)
+                .build();
+        DeleteFile eqDelete = FileMetadata.deleteFileBuilder(SPEC_A)
+                .ofEqualityDeletes(1)
+                .withPath("/path/to/eq-deletes.parquet")
+                .withFormat(FileFormat.PARQUET)
+                .withFileSizeInBytes(10)
+                .withPartitionPath("data_bucket=0")
+                .withRecordCount(1)
+                .build();
+        FileScanTask withDeletes = mock(FileScanTask.class);
+        when(withDeletes.file()).thenReturn(FILE_A);
+        when(withDeletes.deletes()).thenReturn(Lists.newArrayList(parquetPosDelete, orcPosDelete, eqDelete));
+        when(withDeletes.spec()).thenReturn(SPEC_A);
+        when(withDeletes.partition()).thenReturn(FILE_A.partition());
+
+        List<TScanRangeLocations> ranges = newScanRangeSource().toScanRanges(withDeletes);
+        Assertions.assertEquals(1, ranges.size());
+        List<TIcebergDeleteFile> deleteFiles = ranges.get(0).getScan_range().getHdfs_scan_range().getDelete_files();
+        // Equality deletes are read by a separate delete scan, so only the two position deletes appear here.
+        Assertions.assertEquals(2, deleteFiles.size());
+        Assertions.assertEquals(THdfsFileFormat.PARQUET, deleteFiles.get(0).getFile_format());
+        Assertions.assertEquals(THdfsFileFormat.ORC, deleteFiles.get(1).getFile_format());
+        for (TIcebergDeleteFile deleteFile : deleteFiles) {
+            Assertions.assertNotEquals(THdfsFileFormat.PUFFIN, deleteFile.getFile_format());
+        }
     }
 
     @Test
@@ -174,6 +377,34 @@ public class IcebergV3UnsupportedFeaturesTest extends TableTestBase {
         Assertions.assertEquals("/path/to/data.parquet", wrapper.referencedDataFile());
         Assertions.assertEquals(1024L, wrapper.contentOffset());
         Assertions.assertEquals(2048L, wrapper.contentSizeInBytes());
+    }
+
+    @Test
+    public void testDeleteFileWrapperDistinguishesDVsSharingPuffinPath() {
+        // DVs sharing a Puffin path (same path, different contentOffset) must stay distinct.
+        DeleteFile dv1 = mock(DeleteFile.class);
+        when(dv1.path()).thenReturn("/path/to/deletes.puffin");
+        when(dv1.content()).thenReturn(FileContent.POSITION_DELETES);
+        when(dv1.format()).thenReturn(FileFormat.PUFFIN);
+        when(dv1.contentOffset()).thenReturn(4L);
+
+        DeleteFile dv2 = mock(DeleteFile.class);
+        when(dv2.path()).thenReturn("/path/to/deletes.puffin"); // same Puffin file
+        when(dv2.content()).thenReturn(FileContent.POSITION_DELETES);
+        when(dv2.format()).thenReturn(FileFormat.PUFFIN);
+        when(dv2.contentOffset()).thenReturn(40L); // different blob
+
+        DeleteFileWrapper w1 = DeleteFileWrapper.wrap(dv1);
+        DeleteFileWrapper w2 = DeleteFileWrapper.wrap(dv2);
+
+        Assertions.assertNotEquals(w1, w2, "DVs in the same Puffin file must be distinct");
+        Assertions.assertNotEquals(w1.hashCode(), w2.hashCode(),
+                "DVs sharing a Puffin path must hash differently");
+
+        java.util.Set<DeleteFileWrapper> set = new java.util.HashSet<>();
+        set.add(w1);
+        set.add(w2);
+        Assertions.assertEquals(2, set.size(), "both DVs must survive in a HashSet");
     }
 
     // ========== 2. Extended Types ==========
