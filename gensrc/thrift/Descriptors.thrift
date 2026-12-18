@@ -90,6 +90,9 @@ enum THdfsFileFormat {
   PARQUET = 5,
   ORC = 6,
   SEQUENCE_FILE = 7,
+  // 8 is LANCE in upstream main; keep it free.
+  // Puffin format, used by Iceberg v3 deletion-vector-v1 blobs.
+  PUFFIN = 9,
 
   UNKNOWN = 100
 }

@@ -39,9 +39,16 @@ public:
     // may have another format than its data file (write.delete.format.default).
     Status build_position_delete(const TIcebergDeleteFile& delete_file, THdfsFileFormat::type data_file_format) const;
 
+    // Reads an Iceberg v3 deletion-vector-v1 blob (file_format = PUFFIN) and merges it into the deletion bitmap.
+    Status build_deletion_vector(const TIcebergDeleteFile& delete_file) const;
+
+    // Exposed for testing.
+    static Status parse_deletion_vector_blob(const uint8_t* blob, int64_t content_size, DeletionBitmap* bitmap);
+
 private:
     StatusOr<std::unique_ptr<RandomAccessFile>> open_random_access_file(
-            const TIcebergDeleteFile& delete_file, HdfsScannerStats& fs_stats, HdfsScannerStats& app_stats,
+            const TIcebergDeleteFile& delete_file, int64_t offset, int64_t size, HdfsScannerStats& fs_stats,
+            HdfsScannerStats& app_stats,
             std::shared_ptr<io::SharedBufferedInputStream>& shared_buffered_input_stream,
             std::shared_ptr<io::CacheInputStream>& cache_input_stream) const;
 

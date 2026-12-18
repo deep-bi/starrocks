@@ -60,6 +60,10 @@ void DeletionBitmap::to_array(std::vector<uint64_t>& array) const {
     roaring64_bitmap_to_uint64_array(_bitmap, array.data());
 }
 
+void DeletionBitmap::merge(const roaring64_bitmap_t* other) {
+    roaring64_bitmap_or_inplace(_bitmap, other);
+}
+
 void DeletionBitmap::add_value(uint64_t val) {
     roaring64_bitmap_add(_bitmap, val);
 }
