@@ -64,6 +64,27 @@ public class AnalyzeDistinctOrderByTest {
         }
     }
 
+    // https://github.com/StarRocks/starrocks/issues/87358
+    // WHERE binds an equal column first, so the check also looks at where the ORDER BY column was resolved.
+    // Without ONLY_FULL_GROUP_BY, only this check guards the DISTINCT output.
+    @Test
+    public void testDistinctOrderByColumnInWhereRegardlessOfSqlMode() {
+        ConnectContext ctx = AnalyzeTestUtil.getConnectContext();
+        long sqlMode = ctx.getSessionVariable().getSqlMode();
+        try {
+            ctx.getSessionVariable().setSqlMode(sqlMode & ~SqlModeHelper.MODE_ONLY_FULL_GROUP_BY);
+            analyzeSuccess("select distinct * from t0 where v2 >= 1 order by v2 desc");
+            analyzeSuccess("select distinct t0.* from t0 join t1 on t0.v1 = t1.v4 " +
+                    "where t0.v2 between 1 and 10 order by abs(t0.v2) desc limit 10");
+            // ORDER BY v2 resolves to the alias, i.e. to v1, which the DISTINCT emits
+            analyzeSuccess("select distinct v1 as v2 from t0 where v2 > 0 order by v2");
+            analyzeFail("select distinct t0.* from t0 join t1 on t0.v1 = t1.v4 where t1.v5 > 0 order by t1.v5", ERR);
+            analyzeFail("select distinct v1 from t0 where v2 > 0 order by v2", ERR);
+        } finally {
+            ctx.getSessionVariable().setSqlMode(sqlMode);
+        }
+    }
+
     @Test
     public void testOrderByCoveredByDistinctOutputIsAccepted() {
         analyzeSuccess("select distinct v1, sum(v2) from t0 group by v1 order by v1");
