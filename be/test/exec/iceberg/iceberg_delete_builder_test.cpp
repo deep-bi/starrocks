@@ -19,47 +19,22 @@
 #include <zlib.h>
 
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "connector/deletion_vector/deletion_bitmap.h"
+#include "exec/iceberg/iceberg_dv_test_util.h"
+#include "fs/fs.h"
 #include "fs/fs_memory.h"
 #include "gutil/endian.h"
 #include "testutil/assert.h"
 #include "util/runtime_profile.h"
 
 namespace starrocks {
-
-// Builds an Iceberg deletion-vector-v1 blob for the given row positions:
-//   [4-byte big-endian length][4-byte magic][roaring64 portable bitmap][4-byte big-endian CRC].
-static std::vector<uint8_t> make_dv_blob(const std::vector<uint64_t>& positions, bool run_optimize = false) {
-    roaring64_bitmap_t* bm = roaring64_bitmap_create();
-    for (uint64_t p : positions) {
-        roaring64_bitmap_add(bm, p);
-    }
-    if (run_optimize) {
-        roaring64_bitmap_run_optimize(bm);
-    }
-    size_t bitmap_size = roaring64_bitmap_portable_size_in_bytes(bm);
-    std::vector<char> serialized(bitmap_size);
-    roaring64_bitmap_portable_serialize(bm, serialized.data());
-    roaring64_bitmap_free(bm);
-
-    const uint32_t length = static_cast<uint32_t>(4 + bitmap_size); // magic + bitmap
-    const uint32_t magic = 1681511377;                              // bytes {0xD1,0xD3,0x39,0x64}
-
-    std::vector<uint8_t> blob(4 + 4 + bitmap_size + 4);
-    const uint32_t length_be = LittleEndian::IsLittleEndian() ? BigEndian::FromHost32(length) : length;
-    memcpy(blob.data(), &length_be, 4);
-    const uint32_t magic_le = LittleEndian::IsLittleEndian() ? magic : LittleEndian::FromHost32(magic);
-    memcpy(blob.data() + 4, &magic_le, 4);
-    memcpy(blob.data() + 8, serialized.data(), bitmap_size);
-    const uint32_t crc_be = BigEndian::FromHost32(crc32(0, blob.data() + 4, length));
-    memcpy(blob.data() + 8 + bitmap_size, &crc_be, 4);
-    return blob;
-}
 
 class IcebergDeleteBuilderTest : public testing::Test {
 protected:
@@ -176,6 +151,35 @@ TEST_F(IcebergDeleteBuilderTest, TestDeletionVectorBuilderRequiresBlobLocator) {
     ctx.fs = &_fs;
     IcebergDeleteBuilder builder(std::make_shared<SkipRowsContext>(), nullptr, ctx);
     EXPECT_FALSE(builder.build_deletion_vector(delete_file).ok());
+}
+
+// The blobs of this file were serialized by the Iceberg library, not by this test.
+TEST_F(IcebergDeleteBuilderTest, TestDeletionVectorBuilderReadsPuffinWrittenByIceberg) {
+    ASSERT_EQ(kIcebergPuffinFixtureSize, static_cast<int64_t>(std::filesystem::file_size(kIcebergPuffinFixture)));
+
+    const std::vector<std::tuple<int64_t, int64_t, std::vector<uint64_t>>> blobs{
+            {kIcebergSmallBlobOffset, kIcebergSmallBlobSize, iceberg_fixture_small_positions()},
+            {kIcebergLargeBlobOffset, kIcebergLargeBlobSize, iceberg_fixture_large_positions()}};
+    for (const auto& [offset, size, expected] : blobs) {
+        TIcebergDeleteFile delete_file;
+        delete_file.__set_full_path(kIcebergPuffinFixture);
+        delete_file.__set_file_format(THdfsFileFormat::PUFFIN);
+        delete_file.__set_length(kIcebergPuffinFixtureSize);
+        delete_file.__set_content_offset(offset);
+        delete_file.__set_content_size_in_bytes(size);
+
+        RuntimeProfile runtime_profile("IcebergDeleteBuilderTest");
+        HdfsScannerContext ctx;
+        ctx.fs = FileSystem::Default();
+        ctx.profile.runtime_profile = &runtime_profile;
+        auto skip_rows_ctx = std::make_shared<SkipRowsContext>();
+        IcebergDeleteBuilder builder(skip_rows_ctx, nullptr, ctx);
+        const Status status = builder.build_deletion_vector(delete_file);
+        ASSERT_TRUE(status.ok()) << "offset=" << offset << ": " << status;
+
+        ASSERT_NE(nullptr, skip_rows_ctx->deletion_bitmap);
+        EXPECT_EQ(expected, positions_of(skip_rows_ctx->deletion_bitmap)) << "offset=" << offset;
+    }
 }
 
 TEST(IcebergDeletionVectorBlobTest, ParseValid) {

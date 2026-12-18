@@ -14,7 +14,6 @@
 
 package com.starrocks.sql.plan;
 
-import com.starrocks.catalog.Table;
 import com.starrocks.common.Config;
 import com.starrocks.common.util.UUIDUtil;
 import com.starrocks.connector.iceberg.MockIcebergMetadata;
@@ -30,7 +29,6 @@ import com.starrocks.qe.scheduler.dag.FragmentInstance;
 import com.starrocks.sql.StatementPlanner;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.optimizer.dump.QueryDumpInfo;
-import com.starrocks.sql.optimizer.operator.scalar.ScalarOperator;
 import com.starrocks.thrift.TExplainLevel;
 import com.starrocks.thrift.TPartitionType;
 import mockit.Mock;
@@ -126,16 +124,11 @@ public class DeletePlanTest extends PlanTestBase {
     @Test
     public void testIcebergV3PartitionAndWholeFileDeleteSucceedWhateverTheDeletionVectorFlags() throws Exception {
         // Partition-level and whole-file deletes are metadata deletes: they remove files and never write a
-        // deletion vector, so they must work on a v3 table. The mocked catalog does not implement the metadata
-        // check, so it is answered here.
-        new MockUp<MockIcebergMetadata>() {
-            @Mock
-            public boolean canDeleteUsingMetadata(Table table, ScalarOperator predicate) {
-                return true;
-            }
-        };
+        // deletion vector, so they must work on a v3 table. The mocked catalog decides what the metadata check
+        // answers, so it is told that these predicates can be deleted from metadata.
         boolean savedSession = connectContext.getSessionVariable().enableIcebergV3DeletionVector();
         boolean savedConfig = Config.enable_iceberg_v3_deletion_vector_without_session;
+        MockIcebergMetadata.canDeleteUsingMetadata = true;
         try {
             for (boolean sessionFlag : new boolean[] {false, true}) {
                 for (boolean feFlag : new boolean[] {false, true}) {
@@ -151,6 +144,7 @@ public class DeletePlanTest extends PlanTestBase {
                 }
             }
         } finally {
+            MockIcebergMetadata.canDeleteUsingMetadata = false;
             connectContext.getSessionVariable().setEnableIcebergV3DeletionVector(savedSession);
             Config.enable_iceberg_v3_deletion_vector_without_session = savedConfig;
         }

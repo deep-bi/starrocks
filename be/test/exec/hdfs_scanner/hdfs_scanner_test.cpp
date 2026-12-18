@@ -17,8 +17,10 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
+#include <set>
 
 #include "cache/datacache.h"
 #include "cache/disk_cache/block_cache.h"
@@ -30,6 +32,7 @@
 #include "exec/hdfs_scanner/hdfs_scanner_parquet.h"
 #include "exec/hdfs_scanner/hdfs_scanner_text.h"
 #include "exec/hdfs_scanner/jni_scanner.h"
+#include "exec/iceberg/iceberg_dv_test_util.h"
 #include "exec/pipeline/fragment_context.h"
 #include "runtime/descriptor_helper.h"
 #include "runtime/exec_env.h"
@@ -3601,6 +3604,467 @@ TEST_F(HdfsScannerTest, TestParquetLZOFormat) {
     EXPECT_TRUE(status.ok());
     READ_SCANNER_ROWS(scanner, 100000);
     scanner->close();
+}
+
+// ========================= ICEBERG DELETES ============================
+//
+// Scans a data file with Iceberg delete files attached the way the FE sends them: v3 deletion vectors as blobs of a
+// Puffin file (file_format = PUFFIN) and v2 position delete files. In both data files used here the value of the
+// first column equals the row position in the file, so the rows that survive can be checked exactly.
+
+class HdfsScannerIcebergDeleteTest : public HdfsScannerTest {
+protected:
+    // Location of a blob inside a Puffin file written by write_puffin().
+    struct Blob {
+        int64_t offset;
+        int64_t size;
+    };
+
+    // The parquet file: 100000 rows in 20 row groups (19 x 5120 rows and 2720), c1 = row position.
+    static constexpr const char* kParquetFile = "./be/test/exec/test_data/parquet_scanner/small_row_group_data.parquet";
+    static constexpr int64_t kParquetRows = 100000;
+    static constexpr int64_t kParquetRowGroupRows = 5120;
+    static constexpr int64_t kOrcStripeRows = 1000;
+    static constexpr int64_t kOrcStripes = 20;
+
+    void TearDown() override {
+        for (const auto& file : _tmp_files) {
+            std::filesystem::remove(file);
+        }
+        HdfsScannerTest::TearDown();
+    }
+
+    std::string tmp_path(const std::string& suffix) {
+        const auto* info = testing::UnitTest::GetInstance()->current_test_info();
+        std::string path = std::string("iceberg_delete_") + info->name() + "_" + suffix;
+        std::filesystem::remove(path);
+        _tmp_files.push_back(path);
+        return path;
+    }
+
+    // Writes the blobs after the "PFA1" magic. The builder reads a blob by its offset and size, so the Puffin footer
+    // is not needed; a file written by Iceberg itself is read in IcebergDeleteBuilderTest.
+    std::vector<Blob> write_puffin(const std::string& path, const std::vector<std::vector<uint8_t>>& blobs) {
+        std::ofstream out(path, std::ios::binary);
+        out.write("PFA1", 4);
+        std::vector<Blob> locations;
+        int64_t offset = 4;
+        for (const auto& blob : blobs) {
+            out.write(reinterpret_cast<const char*>(blob.data()), blob.size());
+            locations.push_back({offset, static_cast<int64_t>(blob.size())});
+            offset += blob.size();
+        }
+        out.close();
+        CHECK(!out.fail()) << "cannot write " << path;
+        return locations;
+    }
+
+    const TIcebergDeleteFile* make_deletion_vector(const std::string& puffin_path, const Blob& blob) {
+        auto* file = _pool.add(new TIcebergDeleteFile());
+        file->__set_full_path(puffin_path);
+        file->__set_file_format(THdfsFileFormat::PUFFIN);
+        file->__set_file_content(TIcebergFileContent::POSITION_DELETES);
+        file->__set_length(std::filesystem::file_size(puffin_path));
+        file->__set_content_offset(blob.offset);
+        file->__set_content_size_in_bytes(blob.size);
+        return file;
+    }
+
+    // A v2 position delete file in ORC: one (file_path, pos) row per entry.
+    const TIcebergDeleteFile* write_orc_position_deletes(const std::string& path,
+                                                         const std::vector<std::pair<std::string, int64_t>>& rows) {
+        {
+            ORC_UNIQUE_PTR<orc::Type> schema(orc::Type::buildTypeFromString("struct<file_path:string,pos:bigint>"));
+            orc::WriterOptions options;
+            ORC_UNIQUE_PTR<orc::OutputStream> out = orc::writeLocalFile(path);
+            ORC_UNIQUE_PTR<orc::Writer> writer = orc::createWriter(*schema, out.get(), options);
+            ORC_UNIQUE_PTR<orc::ColumnVectorBatch> batch = writer->createRowBatch(rows.size());
+            auto* root = dynamic_cast<orc::StructVectorBatch*>(batch.get());
+            auto* file_path = dynamic_cast<orc::StringVectorBatch*>(root->fields[0]);
+            auto* pos = dynamic_cast<orc::LongVectorBatch*>(root->fields[1]);
+            for (size_t i = 0; i < rows.size(); i++) {
+                file_path->data[i] = const_cast<char*>(rows[i].first.data());
+                file_path->length[i] = rows[i].first.size();
+                pos->data[i] = rows[i].second;
+            }
+            file_path->numElements = rows.size();
+            pos->numElements = rows.size();
+            root->numElements = rows.size();
+            writer->add(*batch);
+            writer->close();
+        }
+        auto* file = _pool.add(new TIcebergDeleteFile());
+        file->__set_full_path(path);
+        file->__set_file_format(THdfsFileFormat::ORC);
+        file->__set_file_content(TIcebergFileContent::POSITION_DELETES);
+        file->__set_length(std::filesystem::file_size(path));
+        return file;
+    }
+
+    // An ORC data file of kOrcStripes stripes with kOrcStripeRows rows each; id = row position.
+    void write_orc_data_file(const std::string& path) {
+        ORC_UNIQUE_PTR<orc::Type> schema(orc::Type::buildTypeFromString("struct<id:bigint>"));
+        orc::WriterOptions options;
+        options.setStripeSize(0); // a stripe per batch
+        ORC_UNIQUE_PTR<orc::OutputStream> out = orc::writeLocalFile(path);
+        ORC_UNIQUE_PTR<orc::Writer> writer = orc::createWriter(*schema, out.get(), options);
+        ORC_UNIQUE_PTR<orc::ColumnVectorBatch> batch = writer->createRowBatch(kOrcStripeRows);
+        auto* root = dynamic_cast<orc::StructVectorBatch*>(batch.get());
+        auto* id = dynamic_cast<orc::LongVectorBatch*>(root->fields[0]);
+        for (int64_t stripe = 0; stripe < kOrcStripes; stripe++) {
+            for (int64_t i = 0; i < kOrcStripeRows; i++) {
+                id->data[i] = stripe * kOrcStripeRows + i;
+            }
+            id->numElements = kOrcStripeRows;
+            root->numElements = kOrcStripeRows;
+            writer->add(*batch);
+        }
+        writer->close();
+    }
+
+    // Byte offsets of the stripes of an ORC file.
+    static std::vector<uint64_t> orc_stripe_offsets(const std::string& path) {
+        auto reader = orc::createReader(orc::readLocalFile(path), orc::ReaderOptions{});
+        std::vector<uint64_t> offsets;
+        for (uint64_t i = 0; i < reader->getNumberOfStripes(); i++) {
+            offsets.push_back(reader->getStripe(i)->getOffset());
+        }
+        return offsets;
+    }
+
+    // Scans [offset, offset + length) of `file` with `delete_files` and collects the first column of every row.
+    // `second` is filled with the second column when the tuple has one.
+    template <typename Scanner>
+    Status scan(const std::string& file, uint64_t offset, uint64_t length, SlotDesc* descs,
+                const std::vector<const TIcebergDeleteFile*>& delete_files, std::vector<int64_t>* first,
+                std::vector<int64_t>* second = nullptr) {
+        auto* range = _create_scan_range(file, offset, length);
+        auto* tuple_desc = _create_tuple_desc(descs);
+        auto* ctx = _create_ctx(file, range, tuple_desc);
+        ctx->table_specific.iceberg_delete_files = delete_files;
+        // The delete builders report their I/O to the runtime profile.
+        ctx->profile.runtime_profile = _runtime_profile;
+        Scanner scanner;
+        Status status = scanner.init(_runtime_state, ctx);
+        if (status.ok()) status = scanner.open(_runtime_state);
+        if (status.ok()) status = read_all(&scanner, *tuple_desc, first, second);
+        // This context has none of the scan counters that close() would update.
+        ctx->profile.runtime_profile = nullptr;
+        scanner.close();
+        return status;
+    }
+
+    Status read_all(HdfsScanner* scanner, const TupleDescriptor& tuple_desc, std::vector<int64_t>* first,
+                    std::vector<int64_t>* second) {
+        ChunkPtr chunk = ChunkHelper::new_chunk(tuple_desc, 0);
+        for (;;) {
+            chunk->reset();
+            Status status = scanner->get_next(_runtime_state, &chunk);
+            if (status.is_end_of_file()) return Status::OK();
+            RETURN_IF_ERROR(status);
+            for (size_t i = 0; i < chunk->num_rows(); i++) {
+                first->push_back(chunk->get_column_raw_ptr_by_slot_id(0)->get(i).get_int64());
+                if (second != nullptr) {
+                    second->push_back(chunk->get_column_raw_ptr_by_slot_id(1)->get(i).get_int64());
+                }
+            }
+        }
+    }
+
+    // The rows of [first_row, first_row + count) that are not in `deleted`.
+    static std::vector<int64_t> surviving(int64_t first_row, int64_t count, const std::set<uint64_t>& deleted) {
+        std::vector<int64_t> rows;
+        for (int64_t row = first_row; row < first_row + count; row++) {
+            if (deleted.count(row) == 0) rows.push_back(row);
+        }
+        return rows;
+    }
+
+    static std::vector<uint64_t> to_vector(const std::set<uint64_t>& positions) {
+        return {positions.begin(), positions.end()};
+    }
+
+    // Deleted positions that touch every row group and stripe: the first and last row, one row in every 997, and a
+    // block of consecutive rows that covers at least one whole row group (12000..23999 holds rows 15360..20479).
+    static std::set<uint64_t> spread_positions(int64_t rows) {
+        std::set<uint64_t> deleted{0, static_cast<uint64_t>(rows - 1)};
+        for (int64_t p = 500; p < rows; p += 997) deleted.insert(p);
+        for (int64_t p = 12000; p < std::min<int64_t>(24000, rows); p++) deleted.insert(p);
+        return deleted;
+    }
+
+    static SlotDesc* parquet_descs() {
+        static SlotDesc descs[] = {{"c1", TypeDescriptor::from_logical_type(LogicalType::TYPE_BIGINT)},
+                                   {"c2", TypeDescriptor::from_logical_type(LogicalType::TYPE_BIGINT)},
+                                   {""}};
+        return descs;
+    }
+
+    static SlotDesc* orc_descs() {
+        static SlotDesc descs[] = {{"id", TypeDescriptor::from_logical_type(LogicalType::TYPE_BIGINT)}, {""}};
+        return descs;
+    }
+
+    std::vector<std::string> _tmp_files;
+};
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetDeletionVectorReturnsSurvivingRows) {
+    const auto deleted = spread_positions(kParquetRows);
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(deleted))});
+
+    // What the file holds without any delete: c1 is the row position, c2 is whatever is stored with it.
+    std::vector<int64_t> all_c1, all_c2;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {}, &all_c1, &all_c2));
+    ASSERT_EQ(kParquetRows, static_cast<int64_t>(all_c1.size()));
+
+    std::vector<int64_t> c1, c2;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {make_deletion_vector(puffin, blobs[0])},
+                                       &c1, &c2));
+
+    EXPECT_EQ(surviving(0, kParquetRows, deleted), c1);
+    ASSERT_EQ(c1.size(), c2.size());
+    for (size_t i = 0; i < c1.size(); i++) {
+        ASSERT_EQ(all_c2[c1[i]], c2[i]) << "row " << c1[i] << " lost its alignment between columns";
+    }
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetDeletionVectorWithRunContainers) {
+    // 12000 consecutive rows serialize as run containers once the bitmap is run-optimized.
+    std::set<uint64_t> deleted;
+    for (uint64_t p = 3000; p < 15000; p++) deleted.insert(p);
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(deleted), true)});
+
+    std::vector<int64_t> c1;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {make_deletion_vector(puffin, blobs[0])},
+                                       &c1));
+    EXPECT_EQ(surviving(0, kParquetRows, deleted), c1);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetDeletionVectorOfWholeRowGroups) {
+    // Row groups 1, 2 and 19 (the short last one) are deleted completely.
+    std::set<uint64_t> deleted;
+    for (int64_t p = kParquetRowGroupRows; p < 3 * kParquetRowGroupRows; p++) deleted.insert(p);
+    for (int64_t p = 19 * kParquetRowGroupRows; p < kParquetRows; p++) deleted.insert(p);
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(deleted))});
+
+    std::vector<int64_t> c1;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {make_deletion_vector(puffin, blobs[0])},
+                                       &c1));
+    EXPECT_EQ(surviving(0, kParquetRows, deleted), c1);
+    EXPECT_EQ(kParquetRows - 2 * kParquetRowGroupRows - 2720, static_cast<int64_t>(c1.size()));
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetFullyDeletedFileReturnsNoRows) {
+    std::vector<uint64_t> all(kParquetRows);
+    for (int64_t i = 0; i < kParquetRows; i++) all[i] = i;
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(all, true)});
+
+    std::vector<int64_t> c1;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {make_deletion_vector(puffin, blobs[0])},
+                                       &c1));
+    EXPECT_TRUE(c1.empty());
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetEmptyDeletionVectorKeepsAllRows) {
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob({})});
+
+    std::vector<int64_t> c1;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {make_deletion_vector(puffin, blobs[0])},
+                                       &c1));
+    EXPECT_EQ(surviving(0, kParquetRows, {}), c1);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetDeletionVectorAppliesOnlyItsOwnBlob) {
+    // One Puffin file holds the vectors of two data files. The scan must read the blob it was given.
+    const std::set<uint64_t> other_file{1, 2, 3};
+    const std::set<uint64_t> this_file{10, 5000, 5120, 99999};
+    const std::string puffin = tmp_path("shared.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(other_file)), make_dv_blob(to_vector(this_file))});
+
+    std::vector<int64_t> c1;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {make_deletion_vector(puffin, blobs[1])},
+                                       &c1));
+    EXPECT_EQ(surviving(0, kParquetRows, this_file), c1);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetDeletionVectorAcrossScanRanges) {
+    const auto deleted = spread_positions(kParquetRows);
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(deleted))});
+    const auto* dv = make_deletion_vector(puffin, blobs[0]);
+
+    // Cut the file in the middle: every range builds the vector itself and must apply it to the rows it owns.
+    const uint64_t file_size = std::filesystem::file_size(kParquetFile);
+    const uint64_t cut = file_size / 2;
+    std::vector<int64_t> before, after;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, cut, parquet_descs(), {}, &before));
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, cut, file_size - cut, parquet_descs(), {}, &after));
+    ASSERT_EQ(kParquetRows, static_cast<int64_t>(before.size() + after.size()));
+    ASSERT_GT(before.size(), 0u);
+    ASSERT_GT(after.size(), 0u);
+    ASSERT_EQ(0u, before.size() % kParquetRowGroupRows) << "a range owns whole row groups";
+
+    std::vector<int64_t> before_with_dv, after_with_dv;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, cut, parquet_descs(), {dv}, &before_with_dv));
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, cut, file_size - cut, parquet_descs(), {dv}, &after_with_dv));
+    EXPECT_EQ(surviving(0, before.size(), deleted), before_with_dv);
+    EXPECT_EQ(surviving(before.size(), after.size(), deleted), after_with_dv);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetDeletionVectorWrittenByIceberg) {
+    // The large blob of the Iceberg-written fixture also holds positions behind the end of this file.
+    const auto positions = iceberg_fixture_large_positions();
+    const std::set<uint64_t> deleted(positions.begin(), positions.end());
+
+    auto* delete_file = _pool.add(new TIcebergDeleteFile());
+    delete_file->__set_full_path(kIcebergPuffinFixture);
+    delete_file->__set_file_format(THdfsFileFormat::PUFFIN);
+    delete_file->__set_file_content(TIcebergFileContent::POSITION_DELETES);
+    delete_file->__set_length(kIcebergPuffinFixtureSize);
+    delete_file->__set_content_offset(kIcebergLargeBlobOffset);
+    delete_file->__set_content_size_in_bytes(kIcebergLargeBlobSize);
+
+    std::vector<int64_t> c1;
+    ASSERT_OK(scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(), {delete_file}, &c1));
+    EXPECT_EQ(surviving(0, kParquetRows, deleted), c1);
+    // 6000 of the positions lie inside the file; the run at 200000 and the positions behind 2^32 do not
+    EXPECT_EQ(kParquetRows - 6000, static_cast<int64_t>(c1.size()));
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetRejectsCorruptDeletionVector) {
+    auto blob = make_dv_blob({1, 2, 3});
+    blob[blob.size() / 2] ^= 0xff; // the checksum no longer matches
+    const std::string puffin = tmp_path("corrupt.puffin");
+    const auto blobs = write_puffin(puffin, {blob});
+
+    std::vector<int64_t> c1;
+    Status status = scan<HdfsParquetScanner>(kParquetFile, 0, 0, parquet_descs(),
+                                             {make_deletion_vector(puffin, blobs[0])}, &c1);
+    EXPECT_FALSE(status.ok());
+    EXPECT_TRUE(c1.empty()) << "no row may be returned when the vector cannot be applied";
+}
+
+// v2 position deletes must go on working next to the deletion vectors.
+TEST_F(HdfsScannerIcebergDeleteTest, ParquetPositionDeleteFileStillApplies) {
+    const std::string data_file = kParquetFile;
+    const std::set<uint64_t> deleted{0, 7, 5119, 5120, 60000, 99999};
+    std::vector<std::pair<std::string, int64_t>> entries;
+    for (uint64_t p : deleted) entries.emplace_back(data_file, p);
+    // positions that belong to another data file must be ignored
+    entries.emplace_back("./other_data_file.parquet", 1);
+    entries.emplace_back("./other_data_file.parquet", 2);
+    const auto* delete_file = write_orc_position_deletes(tmp_path("pos_deletes.orc"), entries);
+
+    std::vector<int64_t> c1;
+    ASSERT_OK(scan<HdfsParquetScanner>(data_file, 0, 0, parquet_descs(), {delete_file}, &c1));
+    EXPECT_EQ(surviving(0, kParquetRows, deleted), c1);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, OrcDeletionVectorReturnsSurvivingRows) {
+    const std::string data_file = tmp_path("data.orc");
+    write_orc_data_file(data_file);
+    const int64_t rows = kOrcStripes * kOrcStripeRows;
+    const auto deleted = spread_positions(rows);
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(deleted))});
+
+    std::vector<int64_t> ids;
+    ASSERT_OK(scan<HdfsOrcScanner>(data_file, 0, 0, orc_descs(), {make_deletion_vector(puffin, blobs[0])}, &ids));
+    EXPECT_EQ(surviving(0, rows, deleted), ids);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, OrcDeletionVectorOfWholeStripes) {
+    const std::string data_file = tmp_path("data.orc");
+    write_orc_data_file(data_file);
+    const int64_t rows = kOrcStripes * kOrcStripeRows;
+    // stripes 3 to 8 are deleted completely, stripe 2 and 9 partly, and the last stripe completely
+    std::set<uint64_t> deleted;
+    for (int64_t p = 2500; p < 9500; p++) deleted.insert(p);
+    for (int64_t p = rows - kOrcStripeRows; p < rows; p++) deleted.insert(p);
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(deleted), true)});
+
+    std::vector<int64_t> ids;
+    ASSERT_OK(scan<HdfsOrcScanner>(data_file, 0, 0, orc_descs(), {make_deletion_vector(puffin, blobs[0])}, &ids));
+    EXPECT_EQ(surviving(0, rows, deleted), ids);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, OrcDeletionVectorAcrossScanRanges) {
+    const std::string data_file = tmp_path("data.orc");
+    write_orc_data_file(data_file);
+    const int64_t rows = kOrcStripes * kOrcStripeRows;
+    const auto stripe_offsets = orc_stripe_offsets(data_file);
+    ASSERT_EQ(static_cast<size_t>(kOrcStripes), stripe_offsets.size());
+
+    // a vector with rows on both sides of the cut and inside every stripe
+    const auto deleted = spread_positions(rows);
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(to_vector(deleted))});
+    const auto* dv = make_deletion_vector(puffin, blobs[0]);
+
+    // three ranges, cut at stripe 6 and stripe 13
+    const uint64_t file_size = std::filesystem::file_size(data_file);
+    const std::vector<std::pair<uint64_t, uint64_t>> ranges{{0, stripe_offsets[6]},
+                                                            {stripe_offsets[6], stripe_offsets[13] - stripe_offsets[6]},
+                                                            {stripe_offsets[13], file_size - stripe_offsets[13]}};
+    const std::vector<std::pair<int64_t, int64_t>> row_ranges{{0, 6 * kOrcStripeRows},
+                                                              {6 * kOrcStripeRows, 7 * kOrcStripeRows},
+                                                              {13 * kOrcStripeRows, 7 * kOrcStripeRows}};
+    std::vector<int64_t> all;
+    for (size_t i = 0; i < ranges.size(); i++) {
+        std::vector<int64_t> ids;
+        ASSERT_OK(scan<HdfsOrcScanner>(data_file, ranges[i].first, ranges[i].second, orc_descs(), {dv}, &ids));
+        EXPECT_EQ(surviving(row_ranges[i].first, row_ranges[i].second, deleted), ids) << "range " << i;
+        all.insert(all.end(), ids.begin(), ids.end());
+    }
+    EXPECT_EQ(surviving(0, rows, deleted), all);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, OrcFullyDeletedFileReturnsNoRows) {
+    const std::string data_file = tmp_path("data.orc");
+    write_orc_data_file(data_file);
+    const int64_t rows = kOrcStripes * kOrcStripeRows;
+    std::vector<uint64_t> all(rows);
+    for (int64_t i = 0; i < rows; i++) all[i] = i;
+    const std::string puffin = tmp_path("deletes.puffin");
+    const auto blobs = write_puffin(puffin, {make_dv_blob(all, true)});
+
+    std::vector<int64_t> ids;
+    ASSERT_OK(scan<HdfsOrcScanner>(data_file, 0, 0, orc_descs(), {make_deletion_vector(puffin, blobs[0])}, &ids));
+    EXPECT_TRUE(ids.empty());
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, OrcPositionDeleteFileStillApplies) {
+    const std::string data_file = tmp_path("data.orc");
+    write_orc_data_file(data_file);
+    const std::set<uint64_t> deleted{0, 999, 1000, 12345, 19999};
+    std::vector<std::pair<std::string, int64_t>> entries;
+    for (uint64_t p : deleted) entries.emplace_back(data_file, p);
+    entries.emplace_back("./other_data_file.orc", 1);
+    const auto* delete_file = write_orc_position_deletes(tmp_path("pos_deletes.orc"), entries);
+
+    std::vector<int64_t> ids;
+    ASSERT_OK(scan<HdfsOrcScanner>(data_file, 0, 0, orc_descs(), {delete_file}, &ids));
+    EXPECT_EQ(surviving(0, kOrcStripes * kOrcStripeRows, deleted), ids);
+}
+
+TEST_F(HdfsScannerIcebergDeleteTest, OrcRejectsCorruptDeletionVector) {
+    const std::string data_file = tmp_path("data.orc");
+    write_orc_data_file(data_file);
+    auto blob = make_dv_blob({1, 2, 3});
+    blob[blob.size() / 2] ^= 0xff;
+    const std::string puffin = tmp_path("corrupt.puffin");
+    const auto blobs = write_puffin(puffin, {blob});
+
+    std::vector<int64_t> ids;
+    Status status = scan<HdfsOrcScanner>(data_file, 0, 0, orc_descs(), {make_deletion_vector(puffin, blobs[0])}, &ids);
+    EXPECT_FALSE(status.ok());
+    EXPECT_TRUE(ids.empty());
 }
 
 } // namespace starrocks

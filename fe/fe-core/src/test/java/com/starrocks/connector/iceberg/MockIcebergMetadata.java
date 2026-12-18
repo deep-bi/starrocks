@@ -208,7 +208,8 @@ public class MockIcebergMetadata implements ConnectorMetadata {
         icebergTableInfoMap.put(MOCKED_UNPARTITIONED_TABLE_NAME0,
                 new IcebergTableInfo(mockIcebergTable, Lists.newArrayList(), 100, columnStatisticMap));
 
-        // V2 unpartitioned table: DELETE is rejected for V3 tables (no deletion vector writer), so DELETE tests use it.
+        // V2 unpartitioned table: a row-level DELETE is rejected for V3 tables (no deletion vector writer), so the
+        // tests of row-level DELETE use it.
         TestTables.TestTable v2BaseTable = TestTables.create(
                 new File(getStarRocksHome() + "/" + MOCKED_UNPARTITIONED_DB_NAME + "/" +
                         MOCKED_UNPARTITIONED_V2_TABLE_NAME), MOCKED_UNPARTITIONED_V2_TABLE_NAME,
@@ -630,6 +631,15 @@ public class MockIcebergMetadata implements ConnectorMetadata {
     @Override
     public com.starrocks.catalog.Table.TableType getTableType() {
         return ICEBERG;
+    }
+
+    // What canDeleteUsingMetadata answers. False, like the ConnectorMetadata default, unless a test sets it to plan
+    // a metadata-level (partition or whole-file) DELETE; such a test must set it back.
+    public static volatile boolean canDeleteUsingMetadata = false;
+
+    @Override
+    public boolean canDeleteUsingMetadata(com.starrocks.catalog.Table table, ScalarOperator predicate) {
+        return canDeleteUsingMetadata;
     }
 
     @Override

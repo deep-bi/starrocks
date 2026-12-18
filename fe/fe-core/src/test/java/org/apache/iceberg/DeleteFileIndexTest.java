@@ -16,6 +16,7 @@ package org.apache.iceberg;
 
 import com.starrocks.connector.iceberg.DeleteFileWrapper;
 import org.apache.iceberg.exceptions.ValidationException;
+import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -56,7 +57,9 @@ public class DeleteFileIndexTest {
 
     @Test
     public void testEqualityDeletesAndDeletionVectorsAreAssociatedWithTheirOwnDataFiles() {
-        PartitionSpec spec = PartitionSpec.unpartitioned();
+        // An equality delete reads the type of its field from the schema of the spec, so the spec needs the field.
+        Schema schema = new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
+        PartitionSpec spec = PartitionSpec.builderFor(schema).build();
         DataFile first = DataFiles.builder(spec).withPath("/data-a.parquet")
                 .withFileSizeInBytes(100).withRecordCount(10).build();
         DataFile second = DataFiles.builder(spec).withPath("/data-b.parquet")
