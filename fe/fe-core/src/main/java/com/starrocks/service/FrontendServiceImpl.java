@@ -384,6 +384,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -2303,7 +2304,13 @@ public class FrontendServiceImpl implements FrontendService.Iface {
                 AlterTableClauseAnalyzer analyzer = new AlterTableClauseAnalyzer(olapTable);
                 analyzer.analyze(ctx, addPartitionClause);
             }
-            state.getLocalMetastore().addPartitions(ctx, db, olapTable.getName(), addPartitionClause);
+            if (willCreateNewPartition || !Config.enable_load_open_partition_limit_during_index_change) {
+                state.getLocalMetastore().addPartitions(ctx, db, olapTable.getName(), addPartitionClause);
+            } else {
+                // nothing to add, and adding fails while an ALTER runs on the table
+                LOG.info("skip addPartitions for automatic create partition txn_id={}, partitions {} exist",
+                        request.getTxn_id(), creatingPartitionNames);
+            }
         } catch (Exception e) {
             LOG.warn("failed to add partitions", e);
             errorStatus.setError_msgs(Lists.newArrayList(
@@ -2378,13 +2385,20 @@ public class FrontendServiceImpl implements FrontendService.Iface {
                 LOG.warn("partition {} is dropped during auto partition creation, skip it", partitionName);
                 continue;
             }
+            List<MaterializedIndex> indexes;
+            try {
+                indexes = getIndexesToOpen(olapTable, partition, txnState);
+            } catch (StarRocksException e) {
+                errorStatus.setError_msgs(Lists.newArrayList(e.getMessage()));
+                result.setStatus(errorStatus);
+                return result;
+            }
             tPartition = new TOlapTablePartition();
             tPartition.setId(partition.getDefaultPhysicalPartition().getId());
-            buildPartitionInfo(olapTable, partitions, partition, tPartition, txnState);
+            buildPartitionInfo(olapTable, partitions, partition, tPartition, txnState, indexes);
             // tablet
             int quorum = olapTable.getPartitionInfo().getQuorumNum(partition.getId(), olapTable.writeQuorum());
-            for (MaterializedIndex index : partition.getDefaultPhysicalPartition()
-                    .getMaterializedIndices(MaterializedIndex.IndexExtState.ALL)) {
+            for (MaterializedIndex index : indexes) {
                 if (olapTable.isCloudNativeTable()) {
                     for (Tablet tablet : index.getTablets()) {
                         LakeTablet cloudNativeTablet = (LakeTablet) tablet;
@@ -2456,8 +2470,34 @@ public class FrontendServiceImpl implements FrontendService.Iface {
                 .collect(Collectors.toList());
     }
 
+    // The indexes to open in a partition a load reaches after its initial open: the indexes OlapTableSink
+    // recorded for the txn, which match the schema the BE opened, or else all indexes of the partition.
+    private static List<MaterializedIndex> getIndexesToOpen(OlapTable olapTable, Partition partition,
+                                                            TransactionState txnState) throws StarRocksException {
+        PhysicalPartition physicalPartition = partition.getDefaultPhysicalPartition();
+        Set<Long> plannedIndexIds = Config.enable_load_open_partition_limit_during_index_change
+                ? txnState.getIncrementalOpenIndexIds(olapTable.getId()) : null;
+        if (plannedIndexIds == null) {
+            return physicalPartition.getMaterializedIndices(MaterializedIndex.IndexExtState.ALL);
+        }
+        List<MaterializedIndex> indexes = new ArrayList<>(plannedIndexIds.size());
+        for (long indexId : plannedIndexIds) {
+            MaterializedIndex index = physicalPartition.getIndex(indexId);
+            if (index == null) {
+                throw new StarRocksException(String.format("automatic create partition failed. error: index %d, " +
+                                "which txn %d was planned with, no longer exists in partition %s of table %s. " +
+                                "A schema change on the table finished or was cancelled; retry the load.",
+                        indexId, txnState.getTransactionId(), partition.getName(), olapTable.getName()));
+            }
+            indexes.add(index);
+        }
+        indexes.sort(Comparator.comparingLong(MaterializedIndex::getId));
+        return indexes;
+    }
+
     private static void buildPartitionInfo(OlapTable olapTable, List<TOlapTablePartition> partitions,
-                                           Partition partition, TOlapTablePartition tPartition, TransactionState txnState) {
+                                           Partition partition, TOlapTablePartition tPartition, TransactionState txnState,
+                                           List<MaterializedIndex> indexes) {
         PartitionInfo partitionInfo = olapTable.getPartitionInfo();
         if (partitionInfo.isRangePartition()) {
             RangePartitionInfo rangePartitionInfo = (RangePartitionInfo) olapTable.getPartitionInfo();
@@ -2504,8 +2544,7 @@ public class FrontendServiceImpl implements FrontendService.Iface {
                 tPartition.setIn_keys(inKeysExprNodes);
             }
         }
-        for (MaterializedIndex index : partition.getDefaultPhysicalPartition()
-                .getMaterializedIndices(MaterializedIndex.IndexExtState.ALL)) {
+        for (MaterializedIndex index : indexes) {
             tPartition.addToIndexes(new TOlapTableIndexTablets(index.getId(), Lists.newArrayList(
                     index.getTablets().stream().map(Tablet::getId).collect(Collectors.toList()))));
             tPartition.setNum_buckets(index.getTablets().size());

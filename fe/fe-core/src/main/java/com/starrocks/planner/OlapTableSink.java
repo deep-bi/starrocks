@@ -41,6 +41,8 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Range;
 import com.google.common.hash.Hashing;
+import com.starrocks.alter.AlterJobV2;
+import com.starrocks.alter.SchemaChangeJobV2;
 import com.starrocks.analysis.Expr;
 import com.starrocks.analysis.ExprSubstitutionMap;
 import com.starrocks.analysis.LiteralExpr;
@@ -266,7 +268,7 @@ public class OlapTableSink extends DataSink {
     public List<Long> getOpenPartitions() {
         // if load start after shema change, we should open all of the partitions to avoid different schema during schema change
         // if load start before schema change, it will be finished in waiting_txn state
-        if (dstTable.getState() != OlapTable.OlapTableState.NORMAL) {
+        if (dstTable.getState() != OlapTable.OlapTableState.NORMAL && !keepOpenPartitionLimitDuringIndexChange()) {
             return partitionIds;
         }
         if (enableAutomaticPartition && enableDynamicOverwrite) {
@@ -289,6 +291,48 @@ public class OlapTableSink extends DataSink {
         return openPartitionIds.stream().collect(Collectors.toList());
     }
 
+    // While a schema change only changes indexes (for example ADD INDEX), no index of the schema this sink sends
+    // is marked shadow, so createPartition gives a partition the load reaches after the initial open the same
+    // indexes (see recordIncrementalOpenIndexes) and the initial open can keep its limit. The BE leaves an index
+    // with shadow columns (MODIFY COLUMN) out of such partitions, so the limit does not apply then.
+    private boolean keepOpenPartitionLimitDuringIndexChange() {
+        if (!Config.enable_load_open_partition_limit_during_index_change || !enableAutomaticPartition
+                || enableDynamicOverwrite || isFromOverwrite) {
+            return false;
+        }
+        OlapTable.OlapTableState state = dstTable.getState();
+        if (state != OlapTable.OlapTableState.SCHEMA_CHANGE && state != OlapTable.OlapTableState.WAITING_STABLE) {
+            return false;
+        }
+        for (MaterializedIndexMeta indexMeta : dstTable.getIndexIdToMeta().values()) {
+            if (indexMeta.getSchema().stream().anyMatch(Column::isShadowColumn)) {
+                return false;
+            }
+        }
+        List<AlterJobV2> jobs = GlobalStateMgr.getCurrentState().getSchemaChangeHandler()
+                .getUnfinishedAlterJobV2ByTableId(dstTable.getId());
+        return jobs.size() == 1 && jobs.get(0) instanceof SchemaChangeJobV2
+                && ((SchemaChangeJobV2) jobs.get(0)).isIndexChangeWithoutShadowColumns();
+    }
+
+    // Records in the txn the indexes a partition must carry when this load reaches it after the initial open:
+    // the indexes of the schema without the shadow ones, which the BE leaves out of such partitions.
+    private void recordIncrementalOpenIndexes(TOlapTableSink tSink) {
+        if (!Config.enable_load_open_partition_limit_during_index_change || !enableAutomaticPartition) {
+            return;
+        }
+        TransactionState txnState = GlobalStateMgr.getCurrentState().getGlobalTransactionMgr()
+                .getTransactionState(tSink.getDb_id(), tSink.getTxn_id());
+        if (txnState == null) {
+            return;
+        }
+        Set<Long> indexIds = tSink.getSchema().getIndexes().stream()
+                .filter(index -> !index.isIs_shadow())
+                .map(TOlapTableIndexSchema::getId)
+                .collect(Collectors.toSet());
+        txnState.setIncrementalOpenIndexIds(dstTable.getId(), indexIds);
+    }
+
     // must called after tupleDescriptor is computed
     public void complete() throws StarRocksException {
         TOlapTableSink tSink = tDataSink.getOlap_table_sink();
@@ -308,6 +352,7 @@ public class OlapTableSink extends DataSink {
         tSink.setNum_replicas(numReplicas);
         tSink.setNeed_gen_rollup(dstTable.shouldLoadToNewRollup());
         tSink.setSchema(createSchema(tSink.getDb_id(), dstTable, tupleDescriptor));
+        recordIncrementalOpenIndexes(tSink);
         TOlapTablePartitionParam partitionParam = createPartition(tSink.getDb_id(), dstTable, tupleDescriptor,
                 enableAutomaticPartition, automaticBucketSize, getOpenPartitions());
         tSink.setPartition(partitionParam);

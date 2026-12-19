@@ -2638,6 +2638,14 @@ public class Config extends ConfigBase {
     public static long max_load_initial_open_partition_number = 32;
 
     /**
+     * Keep max_load_initial_open_partition_number for loads into an automatic-partition table while a schema
+     * change that only changes indexes (for example ADD INDEX) runs, instead of opening every partition.
+     * A partition such a load reaches later is opened with the indexes the load was planned with.
+     */
+    @ConfField(mutable = true)
+    public static boolean enable_load_open_partition_limit_during_index_change = false;
+
+    /**
      * enable automatic bucket for random distribution table
      */
     @ConfField(mutable = true)
