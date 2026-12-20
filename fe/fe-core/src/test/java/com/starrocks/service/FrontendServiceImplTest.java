@@ -16,9 +16,12 @@ package com.starrocks.service;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import com.starrocks.analysis.LiteralExpr;
+import com.starrocks.analysis.NullLiteral;
 import com.starrocks.catalog.Database;
 import com.starrocks.catalog.DistributionInfo;
 import com.starrocks.catalog.ExpressionRangePartitionInfo;
+import com.starrocks.catalog.ListPartitionInfo;
 import com.starrocks.catalog.MaterializedIndex;
 import com.starrocks.catalog.OlapTable;
 import com.starrocks.catalog.Partition;
@@ -50,6 +53,7 @@ import com.starrocks.sql.ast.AddPartitionClause;
 import com.starrocks.sql.ast.DropTableStmt;
 import com.starrocks.sql.ast.ListPartitionDesc;
 import com.starrocks.sql.ast.PartitionDesc;
+import com.starrocks.sql.ast.PartitionValue;
 import com.starrocks.sql.ast.SingleItemListPartitionDesc;
 import com.starrocks.thrift.TAuthInfo;
 import com.starrocks.thrift.TBatchGetTableSchemaRequest;
@@ -132,6 +136,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -715,6 +720,221 @@ public class FrontendServiceImplTest {
         } finally {
             starRocksAssert.dropTable("test.list_name_collision");
         }
+    }
+
+    @Test
+    public void testCreatePartitionApiTempListNameCollision() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.temp_list_name_collision (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "temp_list_name_collision");
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+            // "ab" and "a-b" both format to the partition name "pab", so the partition of "a-b" gets a suffix
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, "ab"));
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, "a-b"));
+            Map<String, Long> created = getListPartitionIdsByValue(table);
+
+            // A dynamic overwrite writes to temp partitions. Each one then replaces the partition named like it
+            // without the prefix, which must be the partition of the same value.
+            Assertions.assertEquals(2, createListPartitions(impl, db, table, 9L, "ab", "a-b"));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwritten = getListPartitionIdsByValue(table);
+            Assertions.assertEquals(created.keySet(), overwritten.keySet());
+            Assertions.assertNotEquals(created.get("ab"), overwritten.get("ab"));
+            Assertions.assertNotEquals(created.get("a-b"), overwritten.get("a-b"));
+
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, 10L, "a-b"));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwrittenAgain = getListPartitionIdsByValue(table);
+            Assertions.assertEquals(created.keySet(), overwrittenAgain.keySet());
+            Assertions.assertEquals(overwritten.get("ab"), overwrittenAgain.get("ab"));
+            Assertions.assertNotEquals(overwritten.get("a-b"), overwrittenAgain.get("a-b"));
+        } finally {
+            starRocksAssert.dropTable("test.temp_list_name_collision");
+        }
+    }
+
+    @Test
+    public void testCreatePartitionApiTempListAfterCollidingPartitionDropped() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_collision_dropped (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_collision_dropped");
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, "ab"));
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, "a-b"));
+            Map<String, Long> created = getListPartitionIdsByValue(table);
+            String name = table.getPartition(created.get("a-b")).getName();
+            // After that, "a-b" formats to the name of a partition that does not exist
+            starRocksAssert.alterTable("ALTER TABLE test.list_collision_dropped DROP PARTITION " +
+                    table.getPartition(created.get("ab")).getName());
+
+            // A dynamic overwrite replaces the partition that holds the value
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, 9L, "a-b"));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwritten = getListPartitionIdsByValue(table);
+            Assertions.assertEquals(1, overwritten.size());
+            Assertions.assertNotEquals(created.get("a-b"), overwritten.get("a-b"));
+            Assertions.assertEquals(name, table.getPartition(overwritten.get("a-b")).getName());
+
+            // A request without the temp flag gets that partition too
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, "a-b"));
+            Assertions.assertEquals(overwritten, getListPartitionIdsByValue(table));
+        } finally {
+            starRocksAssert.dropTable("test.list_collision_dropped");
+        }
+    }
+
+    @Test
+    public void testCreatePartitionApiTempListPartitionCreatedByHand() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_partition_by_hand (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            starRocksAssert.alterTable("ALTER TABLE test.list_partition_by_hand ADD PARTITION p_one VALUES IN ('a-b')");
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_partition_by_hand");
+            long created = table.getPartition("p_one").getId();
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+
+            // A dynamic overwrite replaces the partition that holds the value, whatever its name
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, 9L, "a-b"));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwritten = getListPartitionIdsByValue(table);
+            Assertions.assertEquals(1, overwritten.size());
+            Assertions.assertNotEquals(created, overwritten.get("a-b"));
+            Assertions.assertEquals("p_one", table.getPartition(overwritten.get("a-b")).getName());
+
+            // A request without the temp flag gets that partition too
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, "a-b"));
+            Assertions.assertEquals(overwritten, getListPartitionIdsByValue(table));
+        } finally {
+            starRocksAssert.dropTable("test.list_partition_by_hand");
+        }
+    }
+
+    @Test
+    public void testCreatePartitionApiListNullAndNullString() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_null_string (k VARCHAR(100) NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_null_string");
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+            // The BE sends NULL as STARROCKS_DEFAULT_PARTITION_VALUE. PListCell treats the string 'null' as NULL too,
+            // but they are different values.
+            String nullValue = PartitionValue.STARROCKS_DEFAULT_PARTITION_VALUE;
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, nullValue));
+            Map<String, Long> created = getListPartitionIdsByLiteral(table);
+
+            // A dynamic overwrite of 'null' adds its partition and keeps the NULL partition
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, 9L, "null"));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwritten = getListPartitionIdsByLiteral(table);
+            Assertions.assertEquals(Set.of("NULL", "'null'"), overwritten.keySet());
+            Assertions.assertEquals(created.get("NULL"), overwritten.get("NULL"));
+
+            // A request with both values gets both partitions
+            Assertions.assertEquals(2, createListPartitions(impl, db, table, null, nullValue, "null"));
+            Assertions.assertEquals(overwritten, getListPartitionIdsByLiteral(table));
+        } finally {
+            starRocksAssert.dropTable("test.list_null_string");
+        }
+    }
+
+    // Creates list partitions through the API, as temp partitions of the transaction if txnId is set.
+    private static int createListPartitions(FrontendServiceImpl impl, Database db, OlapTable table, Long txnId,
+                                            String... values) throws TException {
+        List<List<String>> partitionValues = Lists.newArrayList();
+        for (String value : values) {
+            partitionValues.add(Lists.newArrayList(value));
+        }
+        TCreatePartitionRequest request = new TCreatePartitionRequest();
+        request.setDb_id(db.getId());
+        request.setTable_id(table.getId());
+        request.setPartition_values(partitionValues);
+        if (txnId != null) {
+            request.setIs_temp(true);
+            request.setTxn_id(txnId);
+        }
+        TCreatePartitionResult result = impl.createPartition(request);
+        Assertions.assertEquals(TStatusCode.OK, result.getStatus().getStatus_code());
+        return result.partitions.size();
+    }
+
+    // The id of the partition that holds each value, for a table partitioned by one column.
+    private static Map<String, Long> getListPartitionIdsByValue(OlapTable table) {
+        Map<String, Long> ids = Maps.newHashMap();
+        table.getListPartitionItems().forEach((name, cell) -> {
+            Long other = ids.put(cell.getPartitionItems().get(0).get(0), table.getPartition(name).getId());
+            Assertions.assertNull(other, "another partition holds the value of " + name);
+        });
+        return ids;
+    }
+
+    // The id of the partition that holds each value, with NULL apart from the string 'null'.
+    private static Map<String, Long> getListPartitionIdsByLiteral(OlapTable table) {
+        ListPartitionInfo info = (ListPartitionInfo) table.getPartitionInfo();
+        Map<String, Long> ids = Maps.newHashMap();
+        for (Partition partition : table.getPartitions()) {
+            List<LiteralExpr> values = Lists.newArrayList(
+                    info.getLiteralExprValues().getOrDefault(partition.getId(), List.of()));
+            info.getMultiLiteralExprValues().getOrDefault(partition.getId(), List.of()).forEach(values::addAll);
+            for (LiteralExpr value : values) {
+                String key = value instanceof NullLiteral ? "NULL" : "'" + value.getStringValue() + "'";
+                Assertions.assertNull(ids.put(key, partition.getId()), "another partition holds " + key);
+            }
+        }
+        return ids;
+    }
+
+    private static List<String> getTempPartitionNames(OlapTable table) {
+        return table.getTempPartitions().stream().map(Partition::getName).collect(Collectors.toList());
     }
 
     @Test

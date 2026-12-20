@@ -38,6 +38,7 @@ import com.starrocks.analysis.GroupingFunctionCallExpr;
 import com.starrocks.analysis.IntLiteral;
 import com.starrocks.analysis.LiteralExpr;
 import com.starrocks.analysis.MaxLiteral;
+import com.starrocks.analysis.NullLiteral;
 import com.starrocks.analysis.OrderByElement;
 import com.starrocks.analysis.ParseNode;
 import com.starrocks.analysis.SlotRef;
@@ -61,6 +62,7 @@ import com.starrocks.catalog.MapType;
 import com.starrocks.catalog.MaterializedView;
 import com.starrocks.catalog.OlapTable;
 import com.starrocks.catalog.PaimonTable;
+import com.starrocks.catalog.Partition;
 import com.starrocks.catalog.PartitionInfo;
 import com.starrocks.catalog.PartitionKey;
 import com.starrocks.catalog.PrimitiveType;
@@ -1771,8 +1773,18 @@ public class AnalyzerUtils {
             // table partitions for check
             TreeMap<String, PCell> tablePartitions = Maps.newTreeMap(String.CASE_INSENSITIVE_ORDER);
             tablePartitions.putAll(olapTable.getListPartitionItems());
+            // The partition that holds exactly each value, the first by name if several do. Values are compared as the
+            // BE sends them, here and in the dedup below: PListCell treats the string 'null' as NULL.
+            ListPartitionInfo listPartitionInfo = (ListPartitionInfo) partitionInfo;
+            Map<List<List<String>>, String> partitionNameByValue = Maps.newHashMap();
+            for (String name : tablePartitions.keySet()) {
+                Partition partition = olapTable.getPartition(name);
+                if (partition != null) {
+                    partitionNameByValue.putIfAbsent(getListPartitionValues(listPartitionInfo, partition.getId()), name);
+                }
+            }
             List<String> partitionColNames = Lists.newArrayList();
-            Set<PListCell> partitionValueSet = Sets.newHashSet();
+            Set<List<String>> partitionValueSet = Sets.newHashSet();
             List<PartitionDesc> partitionDescs = Lists.newArrayList();
             for (List<String> partitionValue : partitionValues) {
                 List<List<String>> partitionItems = Collections.singletonList(partitionValue);
@@ -1782,7 +1794,7 @@ public class AnalyzerUtils {
                 // Different values may produce the same partition name via getFormatPartitionValue()
                 // (e.g., "a-b" and "ab" both format to "ab"), so name-based dedup would incorrectly
                 // skip the second value. Value-based dedup ensures every distinct value gets a partition.
-                if (partitionValueSet.contains(cell)) {
+                if (partitionValueSet.contains(partitionValue)) {
                     continue;
                 }
 
@@ -1797,22 +1809,28 @@ public class AnalyzerUtils {
                     partitionName = partitionName.substring(0, FeConstants.MAX_LIST_PARTITION_NAME_LENGTH)
                             + "_" + Integer.toHexString(partitionName.hashCode());
                 }
+                // Make the name unique before the prefix of a temp partition is added: an overwrite swaps the temp
+                // partition with the formal partition named after the prefix (OlapTable.replaceMatchPartitions).
+                partitionName = calculateUniquePartitionName(partitionName, cell, tablePartitions);
+                if (!tablePartitions.containsKey(partitionName)) {
+                    // The value may have a partition under another name, created by hand or named before the
+                    // partition that took its name was dropped. Use that partition instead of adding another one.
+                    partitionName = partitionNameByValue.getOrDefault(partitionItems, partitionName);
+                }
+                // update table partition
+                tablePartitions.put(partitionName, cell);
                 if (partitionNamePrefix != null) {
                     if (partitionNamePrefix.contains(PARTITION_NAME_PREFIX_SPLIT)) {
                         throw new AnalysisException("partition name prefix can not contain " + PARTITION_NAME_PREFIX_SPLIT);
                     }
                     partitionName = partitionNamePrefix + PARTITION_NAME_PREFIX_SPLIT + partitionName;
                 }
-                partitionName = calculateUniquePartitionName(partitionName, cell, tablePartitions);
                 MultiItemListPartitionDesc multiItemListPartitionDesc = new MultiItemListPartitionDesc(true,
                         partitionName, partitionItems, partitionProperties);
                 multiItemListPartitionDesc.setSystem(true);
                 partitionDescs.add(multiItemListPartitionDesc);
                 partitionColNames.add(partitionName);
-                partitionValueSet.add(cell);
-
-                // update table partition
-                tablePartitions.put(partitionName, cell);
+                partitionValueSet.add(partitionValue);
             }
             ListPartitionDesc listPartitionDesc = new ListPartitionDesc(partitionColNames, partitionDescs);
             listPartitionDesc.setSystem(true);
@@ -1826,6 +1844,28 @@ public class AnalyzerUtils {
     /**
      * Calculate the unique partition name for list partition.
      */
+    // The values of a list partition as the BE sends them, with NULL as STARROCKS_DEFAULT_PARTITION_VALUE.
+    private static List<List<String>> getListPartitionValues(ListPartitionInfo partitionInfo, long partitionId) {
+        List<List<String>> values = Lists.newArrayList();
+        List<LiteralExpr> singleValues = partitionInfo.getLiteralExprValues().get(partitionId);
+        if (singleValues != null) {
+            for (LiteralExpr value : singleValues) {
+                values.add(Collections.singletonList(toPartitionValue(value)));
+            }
+        }
+        List<List<LiteralExpr>> multiValues = partitionInfo.getMultiLiteralExprValues().get(partitionId);
+        if (multiValues != null) {
+            for (List<LiteralExpr> item : multiValues) {
+                values.add(item.stream().map(AnalyzerUtils::toPartitionValue).collect(Collectors.toList()));
+            }
+        }
+        return values;
+    }
+
+    private static String toPartitionValue(LiteralExpr value) {
+        return value instanceof NullLiteral ? PartitionValue.STARROCKS_DEFAULT_PARTITION_VALUE : value.getStringValue();
+    }
+
     public static String calculateUniquePartitionName(String partitionName, PCell cell,
                                                       Map<String, PCell> tablePartitions) throws AnalysisException {
         String orignialPartitionName = partitionName;
