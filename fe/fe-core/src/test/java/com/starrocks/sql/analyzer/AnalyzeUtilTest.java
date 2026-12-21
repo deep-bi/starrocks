@@ -28,6 +28,7 @@ import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.ast.AddPartitionClause;
 import com.starrocks.sql.ast.CreateViewStmt;
 import com.starrocks.sql.ast.ListPartitionDesc;
+import com.starrocks.sql.ast.MultiItemListPartitionDesc;
 import com.starrocks.sql.ast.PartitionDesc;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.parser.SqlParser;
@@ -499,6 +500,161 @@ public class AnalyzeUtilTest {
                 Assertions.assertTrue(partitionNames.get(desc.getPartitionName()) != null);
             }
         }
+    }
+
+    /**
+     * Test that different partition values which produce the same formatted name
+     * (due to hyphen stripping in getFormatPartitionValue) each get their own partition
+     * with a unique name, rather than having the second value silently skipped.
+     */
+    @Test
+    public void testPartitionNameCollisionWithHyphens() throws Exception {
+        OlapTable t1 = (OlapTable) starRocksAssert.getTable(DB_NAME, "auto_tbl1");
+
+        // These two values produce the same formatted partition name because hyphens are stripped:
+        // "eightfolddemo-hiring-test.com" -> "eightfolddemohiringtest2ecom"
+        // "eightfolddemo-hiringtest.com"  -> "eightfolddemohiringtest2ecom"
+        List<List<String>> partitionValues = Lists.newArrayList();
+        partitionValues.add(Lists.newArrayList("eightfolddemo-hiring-test.com"));
+        partitionValues.add(Lists.newArrayList("eightfolddemo-hiringtest.com"));
+
+        AddPartitionClause clause =
+                AnalyzerUtils.getAddPartitionClauseFromPartitionValues(t1, partitionValues, false, null);
+        ListPartitionDesc listPartitionDesc = (ListPartitionDesc) clause.getPartitionDesc();
+        List<PartitionDesc> descs = listPartitionDesc.getPartitionDescs();
+
+        // Both values must produce a partition (not just one)
+        Assertions.assertEquals(2, descs.size());
+
+        // Partition names must be unique
+        Set<String> names = new HashSet<>();
+        for (PartitionDesc desc : descs) {
+            Assertions.assertTrue(names.add(desc.getPartitionName()),
+                    "Duplicate partition name: " + desc.getPartitionName());
+        }
+
+        // Each partition must have the correct value
+        Set<String> values = new HashSet<>();
+        for (PartitionDesc desc : descs) {
+            MultiItemListPartitionDesc multiDesc = (MultiItemListPartitionDesc) desc;
+            List<List<String>> multiValues = multiDesc.getMultiValues();
+            Assertions.assertEquals(1, multiValues.size());
+            values.add(multiValues.get(0).get(0));
+        }
+        Assertions.assertTrue(values.contains("eightfolddemo-hiring-test.com"));
+        Assertions.assertTrue(values.contains("eightfolddemo-hiringtest.com"));
+    }
+
+    /**
+     * Test deduplication works correctly: identical partition values in the same batch
+     * should be deduplicated (only one partition created).
+     */
+    @Test
+    public void testPartitionValueDeduplication() throws Exception {
+        OlapTable t1 = (OlapTable) starRocksAssert.getTable(DB_NAME, "auto_tbl1");
+
+        List<List<String>> partitionValues = Lists.newArrayList();
+        partitionValues.add(Lists.newArrayList("same-value"));
+        partitionValues.add(Lists.newArrayList("same-value"));
+        partitionValues.add(Lists.newArrayList("different-value"));
+
+        AddPartitionClause clause =
+                AnalyzerUtils.getAddPartitionClauseFromPartitionValues(t1, partitionValues, false, null);
+        ListPartitionDesc listPartitionDesc = (ListPartitionDesc) clause.getPartitionDesc();
+        List<PartitionDesc> descs = listPartitionDesc.getPartitionDescs();
+
+        // Duplicate value should be deduplicated, leaving 2 distinct partitions
+        Assertions.assertEquals(2, descs.size());
+    }
+
+    /**
+     * Test multiple different values that all collide on the same formatted partition name.
+     * e.g., "a-b", "a:b", "a b", "ab" all format to "ab".
+     */
+    @Test
+    public void testMultiplePartitionNameCollisions() throws Exception {
+        OlapTable t1 = (OlapTable) starRocksAssert.getTable(DB_NAME, "auto_tbl1");
+
+        // All these values format to "ab" because hyphens, colons, and spaces are stripped
+        List<List<String>> partitionValues = Lists.newArrayList();
+        partitionValues.add(Lists.newArrayList("ab"));
+        partitionValues.add(Lists.newArrayList("a-b"));
+        partitionValues.add(Lists.newArrayList("a:b"));
+        partitionValues.add(Lists.newArrayList("a b"));
+
+        AddPartitionClause clause =
+                AnalyzerUtils.getAddPartitionClauseFromPartitionValues(t1, partitionValues, false, null);
+        ListPartitionDesc listPartitionDesc = (ListPartitionDesc) clause.getPartitionDesc();
+        List<PartitionDesc> descs = listPartitionDesc.getPartitionDescs();
+
+        // All 4 distinct values must each get a partition
+        Assertions.assertEquals(4, descs.size());
+
+        // All partition names must be unique
+        Set<String> names = new HashSet<>();
+        for (PartitionDesc desc : descs) {
+            Assertions.assertTrue(names.add(desc.getPartitionName()),
+                    "Duplicate partition name: " + desc.getPartitionName());
+        }
+
+        // All values must be present
+        Set<String> values = descs.stream()
+                .map(d -> ((MultiItemListPartitionDesc) d).getMultiValues().get(0).get(0))
+                .collect(Collectors.toSet());
+        Assertions.assertEquals(Set.of("ab", "a-b", "a:b", "a b"), values);
+    }
+
+    /**
+     * Values whose partitions already exist under colliding names must find both partitions in either order:
+     * the value that owns the formatted name must not hide the other one.
+     */
+    @Test
+    public void testExistingPartitionsWithCollidingNamesAreBothFound() throws Exception {
+        starRocksAssert.withTable("CREATE TABLE test.auto_tbl_collision (\n" +
+                "  col1 varchar(100),\n" +
+                "  col2 bigint\n" +
+                ") ENGINE=OLAP\n" +
+                "DUPLICATE KEY (col1)\n" +
+                "PARTITION BY (col1)\n" +
+                "DISTRIBUTED BY HASH(col1) BUCKETS 1\n" +
+                "PROPERTIES (\n" +
+                "\"replication_num\" = \"1\"\n" +
+                ");");
+        try {
+            OlapTable table = (OlapTable) starRocksAssert.getTable(DB_NAME, "auto_tbl_collision");
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb(DB_NAME);
+            // "ab" is added first and gets the formatted name; "a-b" then gets the name with a suffix.
+            // The partitions are added as createPartition adds them: analyze the clause, then add.
+            for (String value : Lists.newArrayList("ab", "a-b")) {
+                AddPartitionClause clause =
+                        AnalyzerUtils.getAddPartitionClauseFromPartitionValues(table, partitionValues(value), false, null);
+                new AlterTableClauseAnalyzer(table).analyze(AnalyzeTestUtil.getConnectContext(), clause);
+                GlobalStateMgr.getCurrentState().getLocalMetastore().addPartitions(
+                        AnalyzeTestUtil.getConnectContext(), db, table.getName(), clause);
+            }
+            // the partitions that hold values; the table also has a hidden shadow partition
+            Set<String> existingNames = new HashSet<>(table.getListPartitionItems().keySet());
+            Assertions.assertEquals(2, existingNames.size(), "partitions " + table.getListPartitionItems());
+
+            for (List<List<String>> request : Lists.newArrayList(partitionValues("ab", "a-b"),
+                    partitionValues("a-b", "ab"))) {
+                AddPartitionClause clause =
+                        AnalyzerUtils.getAddPartitionClauseFromPartitionValues(table, request, false, null);
+                List<PartitionDesc> descs = ((ListPartitionDesc) clause.getPartitionDesc()).getPartitionDescs();
+                Set<String> names = descs.stream().map(PartitionDesc::getPartitionName).collect(Collectors.toSet());
+                Assertions.assertEquals(existingNames, names, "request " + request);
+            }
+        } finally {
+            starRocksAssert.dropTable("test.auto_tbl_collision");
+        }
+    }
+
+    private static List<List<String>> partitionValues(String... values) {
+        List<List<String>> partitionValues = Lists.newArrayList();
+        for (String value : values) {
+            partitionValues.add(Lists.newArrayList(value));
+        }
+        return partitionValues;
     }
 
     @Test
