@@ -62,7 +62,7 @@ under the License.
         <parquet-shaded.version>1.18.1-deepbi1</parquet-shaded.version>
         <hadoop-shaded-guava.version>1.5.0-deepbi1</hadoop-shaded-guava.version>
         <iceberg-bundled-guava.version>1.10.0-deepbi1</iceberg-bundled-guava.version>
-        <hadoop-client-runtime.version>3.4.3-deepbi1</hadoop-client-runtime.version>
+        <hadoop-client-runtime.version>3.4.3-deepbi2</hadoop-client-runtime.version>
         <hbase-shaded-miscellaneous.version>4.1.10-deepbi1</hbase-shaded-miscellaneous.version>
         <cos_api-bundle.version>5.6.137.2-deepbi1</cos_api-bundle.version>
         <ranger.version>2.9.0</ranger.version>

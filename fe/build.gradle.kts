@@ -81,7 +81,7 @@ subprojects {
         set("parquet-shaded.version", "1.18.1-deepbi1")
         set("hadoop-shaded-guava.version", "1.5.0-deepbi1")
         set("iceberg-bundled-guava.version", "1.10.0-deepbi1")
-        set("hadoop-client-runtime.version", "3.4.3-deepbi1")
+        set("hadoop-client-runtime.version", "3.4.3-deepbi2")
         set("hbase-shaded-miscellaneous.version", "4.1.10-deepbi1")
         set("cos_api-bundle.version", "5.6.137.2-deepbi1")
         set("ranger.version", "2.9.0")
