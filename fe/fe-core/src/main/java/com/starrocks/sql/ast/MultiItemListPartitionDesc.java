@@ -70,7 +70,10 @@ public class MultiItemListPartitionDesc extends SinglePartitionDesc {
     }
 
     public void analyze(List<ColumnDef> columnDefList, Map<String, String> tableProperties) throws AnalysisException {
-        FeNameFormat.checkPartitionName(getPartitionName());
+        if (!isSystem()) {
+            // AlterTableClauseAnalyzer checks the name of a partition that automatic partitioning creates
+            FeNameFormat.checkPartitionName(getPartitionName());
+        }
         analyzeValues(columnDefList.size());
         analyzeProperties(tableProperties, null);
         this.columnDefList = columnDefList;
