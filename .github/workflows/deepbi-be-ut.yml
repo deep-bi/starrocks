@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
   pull_request:
-    types: [opened]
+    types: [opened, synchronize]
     paths:
       - 'be/**'
       # other inputs of the test build and run
