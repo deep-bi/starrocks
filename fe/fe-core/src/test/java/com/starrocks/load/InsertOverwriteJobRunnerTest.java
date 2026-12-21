@@ -34,6 +34,8 @@ import com.starrocks.qe.StmtExecutor;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.server.LocalMetastore;
 import com.starrocks.server.WarehouseManager;
+import com.starrocks.sql.analyzer.AlterTableClauseAnalyzer;
+import com.starrocks.sql.analyzer.AnalyzerUtils;
 import com.starrocks.sql.ast.AddPartitionClause;
 import com.starrocks.sql.ast.InsertStmt;
 import com.starrocks.sql.ast.ListPartitionDesc;
@@ -645,6 +647,61 @@ public class InsertOverwriteJobRunnerTest {
         // No temp partitions to clean up since prepare() never completed
         runner.cancel();
         Assertions.assertEquals(InsertOverwriteJobState.OVERWRITE_FAILED, insertOverwriteJob.getJobState());
+    }
+
+    @Test
+    public void testDynamicOverwriteLongTempPartitionName() throws Exception {
+        starRocksAssert.withTable("CREATE TABLE insert_overwrite_test.t_list_long (k VARCHAR(100) NOT NULL, v INT) " +
+                "DUPLICATE KEY(k) PARTITION BY (k) DISTRIBUTED BY HASH(k) BUCKETS 1 " +
+                "PROPERTIES('replication_num' = '1');");
+        // The longest name a partition can have, 64 characters
+        String name = "p_" + "x".repeat(62);
+        starRocksAssert.alterTable("ALTER TABLE insert_overwrite_test.t_list_long ADD PARTITION " + name +
+                " VALUES IN ('a-b')");
+        Database database = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("insert_overwrite_test");
+        OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                .getTable(database.getFullName(), "t_list_long");
+
+        // The temp partition of a dynamic overwrite adds a prefix to the name of the partition it replaces. Replaying
+        // the commit swaps it in.
+        Partition temp = addDynamicOverwriteTempPartition(database, table, 1234567L, "a-b");
+        Assertions.assertEquals("txn1234567_" + name, temp.getName());
+        InsertOverwriteJob job = new InsertOverwriteJob(204L, database.getId(), table.getId(), Lists.newArrayList(),
+                true);
+        InsertOverwriteJobRunner runner = new InsertOverwriteJobRunner(job);
+        runner.replayStateChange(new InsertOverwriteStateChangeInfo(204L, InsertOverwriteJobState.OVERWRITE_PENDING,
+                InsertOverwriteJobState.OVERWRITE_RUNNING, Lists.newArrayList(), null, Lists.newArrayList(), 1234567L));
+        runner.replayStateChange(new InsertOverwriteStateChangeInfo(204L, InsertOverwriteJobState.OVERWRITE_RUNNING,
+                InsertOverwriteJobState.OVERWRITE_SUCCESS, Lists.newArrayList(), null,
+                Lists.newArrayList(temp.getId()), 1234567L));
+        Assertions.assertEquals(InsertOverwriteJobState.OVERWRITE_SUCCESS, job.getJobState());
+        Assertions.assertEquals(temp.getId(), table.getPartition(name).getId());
+        Assertions.assertTrue(table.getTempPartitions().isEmpty());
+
+        // Cancelling a job after an FE restart drops its temp partitions by the prefix
+        Partition leftover = addDynamicOverwriteTempPartition(database, table, 7654321L, "a-b");
+        Assertions.assertEquals("txn7654321_" + name, leftover.getName());
+        InsertOverwriteJob failedJob = new InsertOverwriteJob(205L, database.getId(), table.getId(),
+                Lists.newArrayList(), true);
+        failedJob.setTxnId(7654321L);
+        new InsertOverwriteJobRunner(failedJob).cancel();
+        Assertions.assertEquals(InsertOverwriteJobState.OVERWRITE_FAILED, failedJob.getJobState());
+        Assertions.assertTrue(table.getTempPartitions().isEmpty());
+        Assertions.assertEquals(temp.getId(), table.getPartition(name).getId());
+    }
+
+    // Adds the temp partition that a dynamic overwrite in the transaction gets for the value, as the createPartition API
+    // adds it.
+    private static Partition addDynamicOverwriteTempPartition(Database database, OlapTable table, long txnId,
+                                                              String value) throws Exception {
+        AddPartitionClause clause = AnalyzerUtils.getAddPartitionClauseFromPartitionValues(table,
+                List.of(List.of(value)), true, "txn" + txnId);
+        new AlterTableClauseAnalyzer(table).analyze(connectContext, clause);
+        GlobalStateMgr.getCurrentState().getLocalMetastore().addPartitions(connectContext, database, table.getName(),
+                clause);
+        return table.getTempPartitions().stream()
+                .filter(partition -> partition.getName().startsWith("txn" + txnId + "_"))
+                .findFirst().orElseThrow();
     }
 
     @Test
