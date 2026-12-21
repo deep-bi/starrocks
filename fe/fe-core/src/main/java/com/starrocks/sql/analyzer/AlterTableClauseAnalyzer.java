@@ -1560,6 +1560,10 @@ public class AlterTableClauseAnalyzer implements AstVisitorExtendInterface<Void,
                 List<ColumnDef> columnDefList = partitionInfo.getPartitionColumns(olapTable.getIdToColumn()).stream()
                         .map(item -> new ColumnDef(item.getName(), new TypeDef(item.getType())))
                         .collect(Collectors.toList());
+                if (partitionDesc.isSystem()) {
+                    checkAutomaticListPartitionName(partitionDesc.getPartitionName(),
+                            addPartitionClause.isTempPartition());
+                }
                 PartitionDescAnalyzer.analyze(partitionDesc, columnDefList, cloneProperties);
                 if (!existPartitionNameSet.contains(partitionDesc.getPartitionName())) {
                     boolean isDuplicate = CatalogUtils.checkPartitionValuesExistForAddListPartition(olapTable,
@@ -1586,6 +1590,22 @@ public class AlterTableClauseAnalyzer implements AstVisitorExtendInterface<Void,
             rangePartitionColNames.clear();
             rangePartitionColNames.addAll(deduped);
         }
+    }
+
+    /**
+     * Checks the name of a list partition that automatic partitioning creates. The temp partition of a dynamic
+     * overwrite is named {@code txn<id>_<name>} and takes the name {@code <name>} when it replaces the partition of
+     * that name (OlapTable.replaceMatchPartitions). Only that name has to be a valid partition name: the prefix can
+     * take the temp name past the length a partition name can have. Tablet pre-split also analyzes temp names
+     * without the prefix (PartitionSampleGrouper.groupSpecified), so a temp name that has the form of a partition
+     * name is checked as it is.
+     */
+    private static void checkAutomaticListPartitionName(String partitionName, boolean isTemp) throws AnalysisException {
+        if (isTemp && !partitionName.matches(FeNameFormat.COMMON_NAME_REGEX)) {
+            partitionName = partitionName.substring(
+                    partitionName.indexOf(AnalyzerUtils.PARTITION_NAME_PREFIX_SPLIT) + 1);
+        }
+        FeNameFormat.checkPartitionName(partitionName);
     }
 
     private List<SingleRangePartitionDesc> convertMultiRangePartitionDescToSingleRangePartitionDescs(
