@@ -48,7 +48,7 @@
         <kerby.version>2.1.2</kerby.version>
         <!-- commons-configuration2 2.15.x needs commons-io 2.22.0 (HomeDirectoryLocationStrategy$Builder) -->
         <commons-io.version>2.22.0</commons-io.version>
-        <gcs.connector.version>3.0.13</gcs.connector.version>
+        <gcs.connector.version>3.0.25</gcs.connector.version>
         <slf4j.version>1.7.36</slf4j.version>
         <arrow.version>17.0.0</arrow.version>
         <jackson.version>2.22.4</jackson.version>
@@ -422,6 +422,14 @@
                 <artifactId>gcs-connector</artifactId>
                 <version>${gcs.connector.version}</version>
                 <classifier>shaded</classifier>
+                <!-- The shaded jar bundles its dependencies. Since 3.0.20 its pom also
+                     lists them unshaded, so keep them off the classpath. -->
+                <exclusions>
+                    <exclusion>
+                        <groupId>*</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
             <!-- hadoop -->
 
