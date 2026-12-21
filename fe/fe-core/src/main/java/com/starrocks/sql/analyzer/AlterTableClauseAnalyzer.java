@@ -1299,6 +1299,10 @@ public class AlterTableClauseAnalyzer implements AstVisitor<Void, ConnectContext
                         .map(item -> new ColumnDef(item.getName(), new TypeDef(item.getType())))
                         .collect(Collectors.toList());
                 PartitionDescAnalyzer.analyze(partitionDesc);
+                if (partitionDesc.isSystem()) {
+                    checkAutomaticListPartitionName(partitionDesc.getPartitionName(),
+                            addPartitionClause.isTempPartition());
+                }
                 partitionDesc.analyze(columnDefList, cloneProperties);
                 if (!existPartitionNameSet.contains(partitionDesc.getPartitionName())) {
                     boolean isDuplicate = CatalogUtils.checkPartitionValuesExistForAddListPartition(olapTable,
@@ -1319,6 +1323,20 @@ public class AlterTableClauseAnalyzer implements AstVisitor<Void, ConnectContext
                 throw new DdlException("Only support adding partition to range/list partitioned table");
             }
         }
+    }
+
+    /**
+     * Checks the name of a list partition that automatic partitioning creates. The temp partition of a dynamic
+     * overwrite is named {@code txn<id>_<name>} and takes the name {@code <name>} when it replaces the partition of
+     * that name (OlapTable.replaceMatchPartitions). Only that name has to be a valid partition name: the prefix can
+     * take the temp name past the length a partition name can have.
+     */
+    private static void checkAutomaticListPartitionName(String partitionName, boolean isTemp) throws AnalysisException {
+        if (isTemp) {
+            partitionName = partitionName.substring(
+                    partitionName.indexOf(AnalyzerUtils.PARTITION_NAME_PREFIX_SPLIT) + 1);
+        }
+        FeNameFormat.checkPartitionName(partitionName);
     }
 
     private List<SingleRangePartitionDesc> convertMultiRangePartitionDescToSingleRangePartitionDescs(
