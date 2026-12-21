@@ -507,7 +507,10 @@ public class PartitionDescAnalyzer {
 
     public static void analyzeMultiItemListPartitionDesc(MultiItemListPartitionDesc desc, List<ColumnDef> columnDefList,
                                                          Map<String, String> tableProperties) throws AnalysisException {
-        FeNameFormat.checkPartitionName(desc.getPartitionName());
+        if (!desc.isSystem()) {
+            // AlterTableClauseAnalyzer checks the name of a partition that automatic partitioning creates
+            FeNameFormat.checkPartitionName(desc.getPartitionName());
+        }
         analyzeMultiItemValues(desc, columnDefList.size());
         analyzeSinglePartitionProperties(desc, tableProperties, null);
         desc.setColumnDefList(columnDefList);
