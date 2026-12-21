@@ -887,9 +887,182 @@ public class FrontendServiceImplTest {
         }
     }
 
+    @Test
+    public void testCreatePartitionApiTempListLongPartitionName() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_long_partition_name (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            // The longest name a partition can have, 64 characters
+            String name = "p_" + "x".repeat(62);
+            starRocksAssert.alterTable("ALTER TABLE test.list_long_partition_name ADD PARTITION " + name +
+                    " VALUES IN ('a-b')");
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_long_partition_name");
+            long created = table.getPartition(name).getId();
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+
+            // The temp partition of a dynamic overwrite adds a prefix to the name of the partition it replaces
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, 1234567L, "a-b"));
+            Assertions.assertEquals(List.of("txn1234567_" + name), getTempPartitionNames(table));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwritten = getListPartitionIdsByValue(table);
+            Assertions.assertEquals(1, overwritten.size());
+            Assertions.assertNotEquals(created, overwritten.get("a-b"));
+            Assertions.assertEquals(name, table.getPartition(overwritten.get("a-b")).getName());
+        } finally {
+            starRocksAssert.dropTable("test.list_long_partition_name");
+        }
+    }
+
+    @Test
+    public void testCreatePartitionApiTempListLongSuffixedName() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_long_suffixed_name (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_long_suffixed_name");
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+            // Both values format to the same 48-character name, so the partition of the second one gets a suffix
+            String first = "ab" + "c".repeat(45);
+            String second = "a-b" + "c".repeat(45);
+            Assertions.assertEquals(2, createListPartitions(impl, db, table, null, first, second));
+            Map<String, Long> created = getListPartitionIdsByValue(table);
+            String name = table.getPartition(created.get(second)).getName();
+
+            // The temp partition of a dynamic overwrite adds a prefix to the suffixed name
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, 1234567L, second));
+            Assertions.assertEquals(List.of("txn1234567_" + name), getTempPartitionNames(table));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwritten = getListPartitionIdsByValue(table);
+            Assertions.assertEquals(created.keySet(), overwritten.keySet());
+            Assertions.assertEquals(created.get(first), overwritten.get(first));
+            Assertions.assertNotEquals(created.get(second), overwritten.get(second));
+            Assertions.assertEquals(name, table.getPartition(overwritten.get(second)).getName());
+        } finally {
+            starRocksAssert.dropTable("test.list_long_suffixed_name");
+        }
+    }
+
+    @Test
+    public void testCreatePartitionApiTempListLongValue() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_long_value (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_long_value");
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+            // A value this long gets a name cut to 50 characters plus a hash, 59 characters
+            String existing = "v".repeat(60);
+            String added = "w".repeat(60);
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, existing));
+            Map<String, Long> created = getListPartitionIdsByValue(table);
+            String name = table.getPartition(created.get(existing)).getName();
+
+            // The temp partitions of a dynamic overwrite add a prefix to those names
+            Assertions.assertEquals(2, createListPartitions(impl, db, table, 1234567L, existing, added));
+            table.replaceMatchPartitions(db.getId(), getTempPartitionNames(table));
+            Map<String, Long> overwritten = getListPartitionIdsByValue(table);
+            Assertions.assertEquals(Set.of(existing, added), overwritten.keySet());
+            Assertions.assertNotEquals(created.get(existing), overwritten.get(existing));
+            Assertions.assertEquals(name, table.getPartition(overwritten.get(existing)).getName());
+
+            // A request without the temp flag gets the partition the overwrite added
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, added));
+            Assertions.assertEquals(overwritten, getListPartitionIdsByValue(table));
+        } finally {
+            starRocksAssert.dropTable("test.list_long_value");
+        }
+    }
+
+    @Test
+    public void testCreatePartitionApiListLongNameRejected() throws Exception {
+        new MockUp<GlobalTransactionMgr>() {
+            @Mock
+            public TransactionState getTransactionState(long dbId, long transactionId) {
+                return new TransactionState();
+            }
+        };
+
+        starRocksAssert.withTable("CREATE TABLE test.list_long_name_rejected (k VARCHAR(100) NOT NULL, v INT)\n" +
+                "DUPLICATE KEY(k)\n" +
+                "PARTITION BY (k)\n" +
+                "DISTRIBUTED BY HASH(k) BUCKETS 1\n" +
+                "PROPERTIES (\"replication_num\" = \"1\");");
+        try {
+            Database db = GlobalStateMgr.getCurrentState().getLocalMetastore().getDb("test");
+            OlapTable table = (OlapTable) GlobalStateMgr.getCurrentState().getLocalMetastore()
+                    .getTable(db.getFullName(), "list_long_name_rejected");
+            FrontendServiceImpl impl = new FrontendServiceImpl(exeEnv);
+            // Both values format to the same 59-character name, and the suffix the second one needs takes its name
+            // past the 64 characters a partition name can have, with or without the temp flag
+            String first = "ab" + "c".repeat(60);
+            String second = "a-b" + "c".repeat(60);
+            Assertions.assertEquals(1, createListPartitions(impl, db, table, null, first));
+            for (Long txnId : new Long[] {null, 1234567L}) {
+                TCreatePartitionResult result = requestListPartitions(impl, db, table, txnId, second);
+                Assertions.assertEquals(TStatusCode.RUNTIME_ERROR, result.getStatus().getStatus_code());
+                String message = result.getStatus().getError_msgs().get(0);
+                Assertions.assertTrue(message.startsWith("automatic create partition failed") &&
+                        message.contains("Incorrect partition name"), message);
+            }
+            Assertions.assertEquals(Set.of(first), getListPartitionIdsByValue(table).keySet());
+            Assertions.assertTrue(getTempPartitionNames(table).isEmpty());
+
+            // A name given in a statement is checked as before
+            String name = "p_" + "x".repeat(63);
+            for (String partition : new String[] {"PARTITION ", "TEMPORARY PARTITION "}) {
+                Exception e = Assertions.assertThrows(Exception.class, () -> starRocksAssert.alterTable(
+                        "ALTER TABLE test.list_long_name_rejected ADD " + partition + name + " VALUES IN ('x')"));
+                Assertions.assertTrue(e.getMessage().contains("Incorrect partition name"), e.getMessage());
+            }
+        } finally {
+            starRocksAssert.dropTable("test.list_long_name_rejected");
+        }
+    }
+
     // Creates list partitions through the API, as temp partitions of the transaction if txnId is set.
     private static int createListPartitions(FrontendServiceImpl impl, Database db, OlapTable table, Long txnId,
                                             String... values) throws TException {
+        TCreatePartitionResult result = requestListPartitions(impl, db, table, txnId, values);
+        Assertions.assertEquals(TStatusCode.OK, result.getStatus().getStatus_code());
+        return result.partitions.size();
+    }
+
+    private static TCreatePartitionResult requestListPartitions(FrontendServiceImpl impl, Database db, OlapTable table,
+                                                                Long txnId, String... values) throws TException {
         List<List<String>> partitionValues = Lists.newArrayList();
         for (String value : values) {
             partitionValues.add(Lists.newArrayList(value));
@@ -902,9 +1075,7 @@ public class FrontendServiceImplTest {
             request.setIs_temp(true);
             request.setTxn_id(txnId);
         }
-        TCreatePartitionResult result = impl.createPartition(request);
-        Assertions.assertEquals(TStatusCode.OK, result.getStatus().getStatus_code());
-        return result.partitions.size();
+        return impl.createPartition(request);
     }
 
     // The id of the partition that holds each value, for a table partitioned by one column.
