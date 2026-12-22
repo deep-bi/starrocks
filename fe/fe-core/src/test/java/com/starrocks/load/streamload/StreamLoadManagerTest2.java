@@ -49,6 +49,19 @@ public class StreamLoadManagerTest2 {
     }
 
     @Test
+    public void testDeserializedTaskIsListedLikeTheOriginal() {
+        StreamLoadTask task = new StreamLoadTask(40008L, new Database(20000L, "test"), new OlapTable(),
+                "restored", "test_user", "127.0.0.1", 10000, 2, 0, System.currentTimeMillis(), 0);
+        StreamLoadTask restoredTask = GsonUtils.GSON.fromJson(GsonUtils.GSON.toJson(task), StreamLoadTask.class);
+
+        Assertions.assertEquals("PARALLEL_STREAM_LOAD", restoredTask.getStringByType());
+        // SHOW STREAM LOAD, information_schema.loads and information_schema.stream_loads
+        Assertions.assertEquals(task.getShowInfo(), restoredTask.getShowInfo());
+        Assertions.assertEquals(task.toThrift(), restoredTask.toThrift());
+        Assertions.assertEquals(task.toStreamLoadThrift(), restoredTask.toStreamLoadThrift());
+    }
+
+    @Test
     public void testGetRunningTaskCount() {
         StreamLoadMgr streamLoadManager = new StreamLoadMgr();
         Database database = new Database(20000L, "test");
