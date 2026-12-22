@@ -426,18 +426,66 @@ static inline std::tuple<int, int, int> compute_decimal_result_type(int lhs_scal
     return {precision, scale, adjust_scale};
 }
 
+// The integer type twice as wide as the underlying type of a decimal. decimal256 has none.
 template <typename T>
-T decimal_div_integer(const T& dividend, const T& adjusted_r, int dividend_scale) {
+struct WiderDecimalTypeTrait {};
+template <>
+struct WiderDecimalTypeTrait<int32_t> {
+    using type = int128_t;
+};
+template <>
+struct WiderDecimalTypeTrait<int64_t> {
+    using type = int128_t;
+};
+template <>
+struct WiderDecimalTypeTrait<int128_t> {
+    using type = int256_t;
+};
+template <typename T, typename = void>
+inline constexpr bool has_wider_decimal_type = false;
+template <typename T>
+inline constexpr bool has_wider_decimal_type<T, std::void_t<typename WiderDecimalTypeTrait<T>::type>> = true;
+template <typename T>
+using WiderDecimalType = typename WiderDecimalTypeTrait<T>::type;
+
+// Divides a decimal by a non-zero integer (used by AVG). The scale-up of the dividend can overflow even though the
+// quotient fits, so it is retried in a type twice as wide. If *overflow is not null, it is set when the quotient does
+// not fit T (this stays possible only for decimal256, which has no wider type).
+template <typename T>
+T decimal_div_integer(const T& dividend, const T& adjusted_r, int dividend_scale, bool* overflow = nullptr) {
     // compute adjust_scale_factor
     auto [_1, _2, adjust_scale] = compute_decimal_result_type<T, DivOp>(dividend_scale, 0);
     T adjust_scale_factor = get_scale_factor<T>(adjust_scale);
     // scale dividend up by adjust_scale
     T scaled_dividend = 0;
-    DecimalV3Cast::to_decimal<T, T, T, true, false>(dividend, adjust_scale_factor, &scaled_dividend);
+    const bool scale_up_overflow =
+            DecimalV3Cast::scale_up<T, T, true>(dividend, adjust_scale_factor, &scaled_dividend);
+    if (overflow != nullptr) {
+        *overflow = false;
+    }
     // compute the quotient
     T quotient = 0;
-    DecimalV3Arithmetics<T, false>::div_round(scaled_dividend, adjusted_r, &quotient);
-    return quotient;
+    if (LIKELY(!scale_up_overflow)) {
+        DecimalV3Arithmetics<T, false>::div_round(scaled_dividend, adjusted_r, &quotient);
+        return quotient;
+    }
+    if constexpr (has_wider_decimal_type<T>) {
+        using Wide = WiderDecimalType<T>;
+        const Wide wide_dividend = static_cast<Wide>(dividend) * static_cast<Wide>(adjust_scale_factor);
+        Wide wide_quotient = 0;
+        DecimalV3Arithmetics<Wide, false>::div_round(wide_dividend, static_cast<Wide>(adjusted_r), &wide_quotient);
+        static const Wide max_value = static_cast<Wide>(get_max<T>());
+        static const Wide min_value = static_cast<Wide>(get_min<T>());
+        if (overflow != nullptr) {
+            *overflow = wide_quotient > max_value || wide_quotient < min_value;
+        }
+        return static_cast<T>(wide_quotient);
+    } else {
+        if (overflow != nullptr) {
+            *overflow = true;
+        }
+        return quotient;
+    }
 }
 
 template <typename T>
@@ -505,6 +553,14 @@ private:
 
 template <typename Op, LogicalType Type>
 struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Type>> {
+    // A result that fits the integer type but not the decimal precision of that type (for example, 1.2e38 in
+    // DECIMAL128, whose precision is 38) is an overflow too. This matters when the declared precision is capped at
+    // the maximum of the type, and is how the operators agree with CAST and the aggregate functions.
+    template <typename ResultType>
+    static inline bool out_of_precision(const ResultType& v) {
+        return v > get_max_decimal<ResultType>() || v < get_min_decimal<ResultType>();
+    }
+
     template <bool check_overflow, typename LType, typename RType, typename ResultType>
     static inline bool apply(const LType& l, const RType& r, ResultType* result) {
         [[maybe_unused]] static constexpr auto zero = ResultType(0);
@@ -555,6 +611,37 @@ struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Typ
             static_assert(is_decimal_op<Op>, "Invalid decimal binary operator");
         }
         if constexpr (check_overflow) {
+            if constexpr (is_add_op<Op> || is_sub_op<Op> || is_reverse_sub_op<Op> || is_mul_op<Op> || is_div_op<Op>) {
+                overflow = overflow || out_of_precision<ResultType>(*result);
+            }
+            return overflow;
+        } else {
+            return false;
+        }
+    }
+
+    // Computes round(l * scale_factor / r). The product is first tried in LType. Only if it overflows is
+    // it recomputed in a type twice as wide, so that the quotient is reported as overflow only when the
+    // quotient itself does not fit ResultType. r must not be zero.
+    template <bool check_overflow, typename LType, typename RType, typename ResultType>
+    static inline bool div_with_scale_up(const LType& l, const RType& r, ResultType* result,
+                                         const RType& scale_factor) {
+        LType scaled;
+        // Computed outside of LIKELY(): the commas of the template arguments would split the macro arguments.
+        const bool scale_up_overflow = DecimalV3Cast::scale_up<LType, LType, true>(l, scale_factor, &scaled);
+        if (LIKELY(!scale_up_overflow)) {
+            return apply<check_overflow, LType, RType, ResultType>(scaled, r, result);
+        }
+        using Wide = WiderDecimalType<LType>;
+        // |l| < 2^(w-1) and scale_factor < 2^(w-1) for w = bit width of LType, so the product fits Wide.
+        const Wide wide_dividend = static_cast<Wide>(l) * static_cast<Wide>(scale_factor);
+        Wide wide_quotient = 0;
+        DecimalV3Arithmetics<Wide, false>::div_round(wide_dividend, static_cast<Wide>(r), &wide_quotient);
+        static const Wide max_value = static_cast<Wide>(get_max_decimal<ResultType>());
+        static const Wide min_value = static_cast<Wide>(get_min_decimal<ResultType>());
+        const bool overflow = wide_quotient > max_value || wide_quotient < min_value;
+        *result = static_cast<ResultType>(wide_quotient);
+        if constexpr (check_overflow) {
             return overflow;
         } else {
             return false;
@@ -576,7 +663,10 @@ struct ArithmeticBinaryOperator<Op, Type, DecimalOpGuard<Op>, DecimalLTGuard<Typ
             }
         }
 
-        if constexpr (adjust_left) {
+        if constexpr (adjust_left && is_div_op<Op> && has_wider_decimal_type<LType>) {
+            // Dividing: the quotient may fit the result type although dividend * scale_factor does not.
+            return div_with_scale_up<check_overflow, LType, RType, ResultType>(l, r, result, scale_factor);
+        } else if constexpr (adjust_left) {
             LType ll;
             [[maybe_unused]] auto overflow =
                     DecimalV3Cast::scale_up<LType, LType, check_overflow>(l, scale_factor, &ll);

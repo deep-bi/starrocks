@@ -1,0 +1,213 @@
+-- name: test_decimal_aggregate_overflow
+CREATE TABLE agg_overflow (
+  k INT NOT NULL,
+  g INT NOT NULL,
+  d DECIMAL(38,0) NOT NULL,
+  dn DECIMAL(38,0) NULL
+) DUPLICATE KEY(k) DISTRIBUTED BY HASH(k) BUCKETS 1 PROPERTIES ("replication_num" = "1");
+-- result:
+-- !result
+INSERT INTO agg_overflow VALUES
+  (1, 1, 60000000000000000000000000000000000000, 60000000000000000000000000000000000000),
+  (2, 1, 60000000000000000000000000000000000000, NULL),
+  (3, 2, 1, 1),
+  (4, 2, 1, NULL),
+  (5, 2, 1, 1);
+-- result:
+-- !result
+select sum(d) from agg_overflow where g = 2;
+-- result:
+3
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ sum(d) from agg_overflow where g = 2;
+-- result:
+3
+-- !result
+select sum(dn) from agg_overflow;
+-- result:
+60000000000000000000000000000000000002
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ sum(dn) from agg_overflow;
+-- result:
+60000000000000000000000000000000000002
+-- !result
+select sum(d) from agg_overflow;
+-- result:
+None
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ sum(d) from agg_overflow;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select g, sum(d) from agg_overflow group by g order by g;
+-- result:
+1	None
+2	3
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ g, sum(d) from agg_overflow group by g order by g;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2)*/ g, sum(d) from agg_overflow group by g order by g;
+-- result:
+1	None
+2	3
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, sql_mode='ERROR_IF_OVERFLOW')*/ g, sum(d) from agg_overflow group by g order by g;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2)*/ sum(d) from agg_overflow;
+-- result:
+None
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, sql_mode='ERROR_IF_OVERFLOW')*/ sum(d) from agg_overflow;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select avg(d) from agg_overflow;
+-- result:
+None
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ avg(d) from agg_overflow;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select avg(d) from agg_overflow where k = 1;
+-- result:
+None
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ avg(d) from agg_overflow where k = 1;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select avg(d) from agg_overflow where g = 2;
+-- result:
+1.000000
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ avg(d) from agg_overflow where g = 2;
+-- result:
+1.000000
+-- !result
+select k, sum(d) over (order by k rows between 1 preceding and current row) from agg_overflow order by k;
+-- result:
+1	60000000000000000000000000000000000000
+2	None
+3	60000000000000000000000000000000000001
+4	2
+5	2
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ k, sum(d) over (order by k rows between 1 preceding and current row) from agg_overflow order by k;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select k, sum(d) over (order by k rows between current row and current row) from agg_overflow order by k;
+-- result:
+1	60000000000000000000000000000000000000
+2	60000000000000000000000000000000000000
+3	1
+4	1
+5	1
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ k, sum(d) over (order by k rows between current row and current row) from agg_overflow order by k;
+-- result:
+1	60000000000000000000000000000000000000
+2	60000000000000000000000000000000000000
+3	1
+4	1
+5	1
+-- !result
+select k, sum(d) over (order by k) from agg_overflow order by k;
+-- result:
+1	60000000000000000000000000000000000000
+2	None
+3	None
+4	None
+5	None
+-- !result
+select k, avg(d) over (order by k rows between 1 preceding and current row) from agg_overflow order by k;
+-- result:
+1	None
+2	None
+3	None
+4	1.000000
+5	1.000000
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ k, avg(d) over (order by k rows between 1 preceding and current row) from agg_overflow order by k;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+CREATE TABLE agg_cancel (
+  k INT NOT NULL,
+  d DECIMAL(38,0) NOT NULL
+) DUPLICATE KEY(k) DISTRIBUTED BY HASH(k) BUCKETS 1 PROPERTIES ("replication_num" = "1");
+-- result:
+-- !result
+INSERT INTO agg_cancel VALUES
+  (1, 60000000000000000000000000000000000000),
+  (2, 60000000000000000000000000000000000000),
+  (3, -60000000000000000000000000000000000000);
+-- result:
+-- !result
+select sum(d) from agg_cancel;
+-- result:
+60000000000000000000000000000000000000
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ sum(d) from agg_cancel;
+-- result:
+60000000000000000000000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2)*/ sum(d) from agg_cancel;
+-- result:
+60000000000000000000000000000000000000
+-- !result
+CREATE TABLE agg_wrap (
+  k INT NOT NULL,
+  d DECIMAL(38,0) NOT NULL
+) DUPLICATE KEY(k) DISTRIBUTED BY HASH(k) BUCKETS 1 PROPERTIES ("replication_num" = "1");
+-- result:
+-- !result
+INSERT INTO agg_wrap VALUES
+  (1, 90000000000000000000000000000000000000),
+  (2, 90000000000000000000000000000000000000),
+  (3, -90000000000000000000000000000000000000);
+-- result:
+-- !result
+select sum(d) from agg_wrap;
+-- result:
+None
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ sum(d) from agg_wrap;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+CREATE TABLE agg_overflow256 (
+  k INT NOT NULL,
+  d DECIMAL(76,0) NOT NULL
+) DUPLICATE KEY(k) DISTRIBUTED BY HASH(k) BUCKETS 1 PROPERTIES ("replication_num" = "1");
+-- result:
+-- !result
+INSERT INTO agg_overflow256 VALUES
+  (1, 6000000000000000000000000000000000000000000000000000000000000000000000000000),
+  (2, 6000000000000000000000000000000000000000000000000000000000000000000000000000),
+  (3, 1);
+-- result:
+-- !result
+select sum(d) from agg_overflow256 where k = 1;
+-- result:
+6000000000000000000000000000000000000000000000000000000000000000000000000000
+-- !result
+select sum(d) from agg_overflow256;
+-- result:
+None
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ sum(d) from agg_overflow256;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select k, sum(d) over (order by k rows between 1 preceding and current row) from agg_overflow256 order by k;
+-- result:
+1	6000000000000000000000000000000000000000000000000000000000000000000000000000
+2	None
+3	6000000000000000000000000000000000000000000000000000000000000000000000000001
+-- !result

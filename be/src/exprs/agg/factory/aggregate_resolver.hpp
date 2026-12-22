@@ -245,12 +245,14 @@ public:
             using ResultType = RunTimeCppType<ResultLT>;
             if (name == "decimal_avg") {
                 auto avg = AggregateFactory::MakeDecimalAvgAggregateFunction<ArgLT>();
-                return AggregateFactory::MakeNullableAggregateFunctionUnary<AvgAggregateState<ResultType>,
-                                                                            IsWindowFunc>(avg);
+                return AggregateFactory::MakeNullableAggregateFunctionUnary<
+                        AvgAggregateState<ResultType>, IsWindowFunc, true, decltype(avg), DecimalAvgOverflowNullPred<ResultType>>(
+                        avg);
             } else if (name == "decimal_sum") {
                 auto sum = AggregateFactory::MakeDecimalSumAggregateFunction<ArgLT>();
-                return AggregateFactory::MakeNullableAggregateFunctionUnary<AvgAggregateState<ResultType>,
-                                                                            IsWindowFunc>(sum);
+                return AggregateFactory::MakeNullableAggregateFunctionUnary<
+                        AvgAggregateState<ResultType>, IsWindowFunc, true, decltype(sum),
+                        DecimalSumOverflowNullPred<ResultType>>(sum);
             } else if (name == "decimal_multi_distinct_sum") {
                 auto distinct_sum = AggregateFactory::MakeDecimalSumDistinctAggregateFunction<ArgLT>();
                 return AggregateFactory::MakeNullableAggregateFunctionUnary<DistinctAggregateState<ArgLT, ResultLT>,
