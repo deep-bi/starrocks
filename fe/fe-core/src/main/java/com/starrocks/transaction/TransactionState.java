@@ -415,6 +415,12 @@ public class TransactionState implements Writable, GsonPreProcessable, GsonPostP
     @SerializedName("ltpi")
     private final Map<Long, Map<Long, List<Long>>> loadedTblPartitionIndexes;
 
+    // Indexes a partition must carry when a load of this txn opens it after the initial open: the indexes of
+    // the schema the load sink sent, without the shadow indexes the BE leaves out (MODIFY COLUMN).
+    // Recorded at planning, not persisted.
+    // tbl id -> (index meta ids)
+    private final Map<Long, Set<Long>> incrementalOpenIndexMetaIds = Maps.newConcurrentMap();
+
     // record some error msgs during the transaction operation.
     // this msg will be shown in show proc "/transactions/dbId/";
     // no need to persist.
@@ -1050,6 +1056,16 @@ public class TransactionState implements Writable, GsonPreProcessable, GsonPostP
         }
     }
 
+    public void setIncrementalOpenIndexMetaIds(long tableId, Set<Long> indexMetaIds) {
+        incrementalOpenIndexMetaIds.put(tableId, ImmutableSet.copyOf(indexMetaIds));
+    }
+
+    // null if no load sink recorded the indexes of the table
+    @Nullable
+    public Set<Long> getIncrementalOpenIndexMetaIds(long tableId) {
+        return incrementalOpenIndexMetaIds.get(tableId);
+    }
+
     /**
      * Get materialized indexes by table and physical partition from the transaction.
      */
@@ -1471,6 +1487,7 @@ public class TransactionState implements Writable, GsonPreProcessable, GsonPostP
             });
             tabletIdToTTabletLocation.clear();
             tableToPartitionNameToTPartition.clear();
+            incrementalOpenIndexMetaIds.clear();
         } finally {
             writeUnlock();
         }

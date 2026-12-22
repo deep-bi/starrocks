@@ -3055,6 +3055,26 @@ public class Config extends ConfigBase {
     public static long max_load_initial_open_partition_number = 4096;
 
     /**
+     * Applies to loads into an automatic-partition table that is not cloud-native, planned while this is true,
+     * except loads that use the colocated MV sender (enable_colocate_mv_index), whose node channels never get the
+     * tablets of a partition opened after the initial open.
+     * While a schema change that only adds or drops indexes (ADD INDEX, DROP INDEX) is in WAITING_TXN or RUNNING,
+     * the initial open keeps its limit instead of opening every partition. The limit is the table property
+     * load_initial_open_partition_number, or else 32 for Stream Load and Routine Load into a range-partitioned
+     * table and max_load_initial_open_partition_number for other loads. While the job is PENDING, which includes
+     * the wait for the table to be stable, and during any other ALTER, loads open every partition as without the
+     * switch.
+     * A partition such a load reaches later gets the indexes the load was planned with, during any ALTER. If one
+     * of them no longer exists because the ALTER finished or was cancelled, the load fails with an error that asks
+     * to retry it.
+     * The value is read when a load is planned, so a change applies to loads planned afterwards. Set it in
+     * fe.conf on every FE, so that a new leader plans loads the same way. An index-only ALTER that was already
+     * running when the leader changed or restarted counts as any other ALTER: loads open every partition.
+     */
+    @ConfField(mutable = true)
+    public static boolean enable_load_open_partition_limit_during_index_change = false;
+
+    /**
      * enable automatic bucket for random distribution table
      */
     @ConfField(mutable = true)
