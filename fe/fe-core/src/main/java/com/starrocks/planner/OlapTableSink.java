@@ -41,6 +41,8 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Range;
 import com.google.common.hash.Hashing;
+import com.starrocks.alter.AlterJobV2;
+import com.starrocks.alter.SchemaChangeJobV2;
 import com.starrocks.analysis.Expr;
 import com.starrocks.analysis.ExprSubstitutionMap;
 import com.starrocks.analysis.LiteralExpr;
@@ -167,6 +169,8 @@ public class OlapTableSink extends DataSink {
     private boolean isFromOverwrite = false;
     private boolean isMultiStatementTxn = false;
     private boolean isStreamingLoad = false;
+    // set by complete(): the txn holds the indexes of this load for partitions it opens later
+    private boolean incrementalOpenIndexesRecorded = false;
 
     // Conservative default for RANGE-partitioned tables under stream / routine load.
     // Both planner paths flag streaming ingest via setIsStreamingLoad(true): StreamLoadPlanner
@@ -328,7 +332,7 @@ public class OlapTableSink extends DataSink {
     public List<Long> getOpenPartitions() {
         // if load start after shema change, we should open all of the partitions to avoid different schema during schema change
         // if load start before schema change, it will be finished in waiting_txn state
-        if (dstTable.getState() != OlapTable.OlapTableState.NORMAL) {
+        if (dstTable.getState() != OlapTable.OlapTableState.NORMAL && !keepOpenPartitionLimitDuringIndexChange()) {
             return partitionIds;
         }
         if (enableAutomaticPartition && enableDynamicOverwrite) {
@@ -391,6 +395,67 @@ public class OlapTableSink extends DataSink {
         return openPartitionIds.stream().collect(Collectors.toList());
     }
 
+    // While a schema change only adds or drops indexes (ADD INDEX, DROP INDEX), no index of the schema this sink
+    // sends is marked shadow, so createPartition gives a partition the load reaches after the initial open the same
+    // indexes (see recordIncrementalOpenIndexes) and the initial open can keep its limit. The BE leaves an index
+    // with shadow columns (MODIFY COLUMN) out of such partitions, so the limit does not apply then.
+    // The limit needs the recorded indexes, which exist only if the switch was on when this load was planned.
+    private boolean keepOpenPartitionLimitDuringIndexChange() {
+        return incrementalOpenIndexesRecorded && !enableDynamicOverwrite && !isFromOverwrite
+                && isUnderIndexOnlyChange(dstTable);
+    }
+
+    // True while the table's one unfinished ALTER is a schema change that only adds or drops indexes (ADD INDEX,
+    // DROP INDEX) and has added its shadow indexes (WAITING_TXN or RUNNING); the job's flag isIndexOnlyChange is
+    // set when the job is built. A PENDING job may not have checked the table yet, or may wait for it to be stable
+    // (WAITING_STABLE) while the tablet scheduler repairs it, marking a replica DECOMMISSION before dropping it.
+    // A partition opened after the initial open gets its replicas from createPartition, which leaves DECOMMISSION
+    // replicas out, so loads open every partition until the shadow indexes exist; that full open has no shadow
+    // index to write. Once the table is stable, the scheduler adds and drops no replica until the ALTER ends.
+    // A job read back from the edit log, as on a new leader, has the flag false, so its ALTER counts as any other
+    // ALTER until it ends. Cancelling a job runs pruneMeta without the table lock, so this must not read the job
+    // metadata that pruneMeta clears.
+    private static boolean isUnderIndexOnlyChange(OlapTable table) {
+        if (table.getState() != OlapTable.OlapTableState.SCHEMA_CHANGE) {
+            return false;
+        }
+        List<AlterJobV2> jobs = GlobalStateMgr.getCurrentState().getSchemaChangeHandler()
+                .getUnfinishedAlterJobV2ByTableId(table.getId());
+        if (jobs.size() != 1 || !(jobs.get(0) instanceof SchemaChangeJobV2)) {
+            return false;
+        }
+        SchemaChangeJobV2 job = (SchemaChangeJobV2) jobs.get(0);
+        AlterJobV2.JobState jobState = job.getJobState();
+        return job.isIndexOnlyChange()
+                && (jobState == AlterJobV2.JobState.WAITING_TXN || jobState == AlterJobV2.JobState.RUNNING);
+    }
+
+    // Records in the txn the indexes a partition must carry when this load reaches it after the initial open:
+    // the indexes of the schema without the shadow ones, which the BE leaves out of such partitions.
+    // Returns false if nothing was recorded: the switch is off, the load does not use automatic partitioning,
+    // the table is cloud-native (its schema changes never keep the limit, so its loads keep the default
+    // behavior), the load uses the colocated MV sender (a partition opened after the initial open reaches the
+    // index channels only, never that sender's node channels), or the txn is not registered with the database or
+    // does not list the table yet, as when an explicit transaction first writes to the table: an ALTER waits only
+    // for registered txns that list its table, so it may not wait for this load.
+    private boolean recordIncrementalOpenIndexes(TOlapTableSink tSink, boolean colocateMVIndex) {
+        if (!Config.enable_load_open_partition_limit_during_index_change || !enableAutomaticPartition
+                || dstTable.isCloudNativeTableOrMaterializedView() || colocateMVIndex) {
+            return false;
+        }
+        TransactionState txnState = GlobalStateMgr.getCurrentState().getGlobalTransactionMgr()
+                .getTransactionState(tSink.getDb_id(), tSink.getTxn_id());
+        if (txnState == null || !txnState.getTableIdList().contains(dstTable.getId())) {
+            return false;
+        }
+        Set<Long> indexIds = tSink.getSchema().getIndexes().stream()
+                .filter(index -> !index.isIs_shadow())
+                .map(TOlapTableIndexSchema::getId)
+                .collect(Collectors.toSet());
+        txnState.setIncrementalOpenIndexIds(dstTable.getId(), indexIds);
+        return true;
+    }
+
     // True when the load lands in object storage -- either the destination is itself a
     // cloud-native table, or it is an ExternalOlapTable whose source table is one. This is the
     // condition `is_lake_table` is derived from; anything that depends on "the BE will treat this
@@ -441,11 +506,13 @@ public class OlapTableSink extends DataSink {
             tSink.setNeed_gen_rollup(dstTable.shouldLoadToNewRollup());
             tSink.setSchema(createSchema(tSink.getDb_id(), dstTable, tupleDescriptor));
             doubleWritePartitions = doubleWriteRoutes(dbId, dstTable);
+            // use one eligibility snapshot for the recorded indexes, location selection and both sink flags
+            boolean colocateMVIndex = canUseColocateMVIndex(dstTable);
+            // before createPartition, whose initial open depends on it
+            incrementalOpenIndexesRecorded = recordIncrementalOpenIndexes(tSink, colocateMVIndex);
             TOlapTablePartitionParam partitionParam = createPartition(tSink.getDb_id(), dstTable, tupleDescriptor,
                     enableAutomaticPartition, automaticBucketSize, getOpenPartitions());
             tSink.setPartition(partitionParam);
-            // use one eligibility snapshot for location selection and both sink flags
-            boolean colocateMVIndex = canUseColocateMVIndex(dstTable);
             completeLocation(tSink, partitionParam, colocateMVIndex);
             tSink.setNodes_info(GlobalStateMgr.getCurrentState().createNodesInfo(computeResource,
                     getSystemInfoService(dstTable)));
