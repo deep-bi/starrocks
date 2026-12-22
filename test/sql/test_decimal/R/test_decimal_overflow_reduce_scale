@@ -287,7 +287,7 @@ DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES ("replication_num
 SET decimal_overflow_reduce_scale = true;
 -- result:
 -- !result
-INSERT INTO stored_decimal (id,a,b) VALUES (1,1000,50.25);
+INSERT INTO stored_decimal (id,a,b) VALUES (1,10000000000000000000,0.05);
 -- result:
 -- !result
 SELECT ratio, a/b FROM stored_decimal;
@@ -358,7 +358,7 @@ SET enable_short_circuit = false;
 CREATE TABLE mv_inputs(id INT,a DECIMAL(38,18),b DECIMAL(38,18)) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES ('replication_num'='1');
 -- result:
 -- !result
-INSERT INTO mv_inputs VALUES(1,1000,50.25);
+INSERT INTO mv_inputs VALUES(1,10000000000000000000,0.05);
 -- result:
 -- !result
 CREATE MATERIALIZED VIEW stored_ratio DISTRIBUTED BY HASH(id) BUCKETS 1 REFRESH MANUAL PROPERTIES ('replication_num'='1','session.decimal_overflow_reduce_scale'='true') AS SELECT id,a/b AS ratio FROM mv_inputs;
@@ -426,7 +426,7 @@ CREATE FUNCTION nested_rate(x DECIMAL(38,18),y DECIMAL(38,18)) RETURNS stored_ra
 CREATE TABLE stored_udf(id INT,a DECIMAL(38,18),b DECIMAL(38,18),r DECIMAL(38,18) AS nested_rate(a,b)) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES('replication_num'='1');
 -- result:
 -- !result
-INSERT INTO stored_udf(id,a,b) VALUES(1,1000,50.25);
+INSERT INTO stored_udf(id,a,b) VALUES(1,10000000000000000000,0.05);
 -- result:
 -- !result
 SELECT r,nested_rate(a,b) FROM stored_udf;
