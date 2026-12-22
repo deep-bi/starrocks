@@ -2230,10 +2230,10 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromTinyIntToDecimal
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromTinyIntToDecimal32p9s9Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "-2", 9, 9, "-2", "false"},
-                                    {-1, -1, "1", 9, 9, "1", "false"},
-                                    {-1, -1, "-1", 9, 9, "-1", "false"}};
-    test_cast_all<TYPE_TINYINT, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-2", 9, 9, "", "true"},
+            {-1, -1, "1", 9, 9, "", "true"},
+            {-1, -1, "-1", 9, 9, "", "true"}};
+    test_cast_all_fail<TYPE_TINYINT, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromTinyIntToDecimal32p7s4Normal) {
@@ -2295,10 +2295,14 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromTinyIntToDecimal
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromTinyIntToDecimal64p18s18Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "3", 18, 18, "3", "false"},   {-1, -1, "1", 18, 18, "1", "false"},
-                                    {-1, -1, "-1", 18, 18, "-1", "false"}, {-1, -1, "0", 18, 18, "0", "false"},
-                                    {-1, -1, "-6", 18, 18, "-6", "false"}, {-1, -1, "-4", 18, 18, "-4", "false"}};
+    CastTestCaseArray test_cases = {{-1, -1, "0", 18, 18, "0", "false"}};
     test_cast_all<TYPE_TINYINT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "3", 18, 18, "", "true"},
+            {-1, -1, "1", 18, 18, "", "true"},
+            {-1, -1, "-1", 18, 18, "", "true"},
+            {-1, -1, "-6", 18, 18, "", "true"},
+            {-1, -1, "-4", 18, 18, "", "true"}};
+    test_cast_all_fail<TYPE_TINYINT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromTinyIntToDecimal64p15s13Normal) {
@@ -2439,8 +2443,8 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromSmallIntToDecima
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromSmallIntToDecimal32p9s9Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "-2", 9, 9, "-2", "false"}};
-    test_cast_all<TYPE_SMALLINT, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-2", 9, 9, "", "true"}};
+    test_cast_all_fail<TYPE_SMALLINT, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromSmallIntToDecimal32p7s4Normal) {
@@ -2522,10 +2526,14 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromSmallIntToDecima
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromSmallIntToDecimal64p18s18Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "-1", 18, 18, "-1", "false"}, {-1, -1, "1", 18, 18, "1", "false"},
-                                    {-1, -1, "0", 18, 18, "0", "false"},   {-1, -1, "3", 18, 18, "3", "false"},
-                                    {-1, -1, "-9", 18, 18, "-9", "false"}, {-1, -1, "6", 18, 18, "6", "false"}};
+    CastTestCaseArray test_cases = {{-1, -1, "0", 18, 18, "0", "false"}};
     test_cast_all<TYPE_SMALLINT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-1", 18, 18, "", "true"},
+            {-1, -1, "1", 18, 18, "", "true"},
+            {-1, -1, "3", 18, 18, "", "true"},
+            {-1, -1, "-9", 18, 18, "", "true"},
+            {-1, -1, "6", 18, 18, "", "true"}};
+    test_cast_all_fail<TYPE_SMALLINT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromSmallIntToDecimal64p15s13Normal) {
@@ -2675,7 +2683,6 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal32p9
     CastTestCaseArray test_cases = {{-1, -1, "113827", 9, 2, "113827", "false"},
                                     {-1, -1, "1494166", 9, 2, "1494166", "false"},
                                     {-1, -1, "6062483", 9, 2, "6062483", "false"},
-                                    {-1, -1, "-14173761", 9, 2, "-14173761", "false"},
                                     {-1, -1, "-63", 9, 2, "-63", "false"},
                                     {-1, -1, "-980091", 9, 2, "-980091", "false"},
                                     {-1, -1, "25", 9, 2, "25", "false"},
@@ -2689,6 +2696,8 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal32p9
                                     {-1, -1, "218", 9, 2, "218", "false"},
                                     {-1, -1, "-193", 9, 2, "-193", "false"}};
     test_cast_all<TYPE_INT, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-14173761", 9, 2, "", "true"}};
+    test_cast_all_fail<TYPE_INT, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal32p9s9Abnormal) {
@@ -2720,12 +2729,17 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal32p7
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal32p7s4Normal) {
     CastTestCaseArray test_cases = {
             {-1, -1, "1", 7, 4, "1", "false"},           {-1, -1, "5", 7, 4, "5", "false"},
-            {-1, -1, "903", 7, 4, "903", "false"},       {-1, -1, "130858", 7, 4, "130858", "false"},
-            {-1, -1, "52227", 7, 4, "52227", "false"},   {-1, -1, "14", 7, 4, "14", "false"},
-            {-1, -1, "-22", 7, 4, "-22", "false"},       {-1, -1, "-8630", 7, 4, "-8630", "false"},
-            {-1, -1, "-2", 7, 4, "-2", "false"},         {-1, -1, "0", 7, 4, "0", "false"},
-            {-1, -1, "109774", 7, 4, "109774", "false"}, {-1, -1, "-842", 7, 4, "-842", "false"}};
+            {-1, -1, "903", 7, 4, "903", "false"},       {-1, -1, "14", 7, 4, "14", "false"},
+            {-1, -1, "-22", 7, 4, "-22", "false"},
+            {-1, -1, "-2", 7, 4, "-2", "false"},
+            {-1, -1, "0", 7, 4, "0", "false"},
+            {-1, -1, "-842", 7, 4, "-842", "false"}};
     test_cast_all<TYPE_INT, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "130858", 7, 4, "", "true"},
+            {-1, -1, "52227", 7, 4, "", "true"},
+            {-1, -1, "-8630", 7, 4, "", "true"},
+            {-1, -1, "109774", 7, 4, "", "true"}};
+    test_cast_all_fail<TYPE_INT, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal64p18s0Normal) {
@@ -2816,8 +2830,9 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal64p1
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal64p18s18Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "-2", 18, 18, "-2", "false"}, {-1, -1, "-8", 18, 18, "-8", "false"}};
-    test_cast_all<TYPE_INT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-2", 18, 18, "", "true"},
+            {-1, -1, "-8", 18, 18, "", "true"}};
+    test_cast_all_fail<TYPE_INT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal64p15s13Abnormal) {
@@ -2831,15 +2846,22 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal64p1
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal64p15s13Normal) {
     CastTestCaseArray test_cases = {
-            {-1, -1, "14530", 15, 13, "14530", "false"},   {-1, -1, "-1347", 15, 13, "-1347", "false"},
-            {-1, -1, "22", 15, 13, "22", "false"},         {-1, -1, "31561", 15, 13, "31561", "false"},
-            {-1, -1, "140511", 15, 13, "140511", "false"}, {-1, -1, "7117", 15, 13, "7117", "false"},
-            {-1, -1, "48730", 15, 13, "48730", "false"},   {-1, -1, "229116", 15, 13, "229116", "false"},
-            {-1, -1, "55985", 15, 13, "55985", "false"},   {-1, -1, "7", 15, 13, "7", "false"},
-            {-1, -1, "186", 15, 13, "186", "false"},       {-1, -1, "157536", 15, 13, "157536", "false"},
-            {-1, -1, "3695", 15, 13, "3695", "false"},     {-1, -1, "1260", 15, 13, "1260", "false"},
-            {-1, -1, "2692", 15, 13, "2692", "false"}};
+            {-1, -1, "22", 15, 13, "22", "false"},         {-1, -1, "7", 15, 13, "7", "false"}};
     test_cast_all<TYPE_INT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "14530", 15, 13, "", "true"},
+            {-1, -1, "-1347", 15, 13, "", "true"},
+            {-1, -1, "31561", 15, 13, "", "true"},
+            {-1, -1, "140511", 15, 13, "", "true"},
+            {-1, -1, "7117", 15, 13, "", "true"},
+            {-1, -1, "48730", 15, 13, "", "true"},
+            {-1, -1, "229116", 15, 13, "", "true"},
+            {-1, -1, "55985", 15, 13, "", "true"},
+            {-1, -1, "186", 15, 13, "", "true"},
+            {-1, -1, "157536", 15, 13, "", "true"},
+            {-1, -1, "3695", 15, 13, "", "true"},
+            {-1, -1, "1260", 15, 13, "", "true"},
+            {-1, -1, "2692", 15, 13, "", "true"}};
+    test_cast_all_fail<TYPE_INT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal128p38s0Normal) {
@@ -2969,24 +2991,25 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal128p
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromIntToDecimal128p35s30Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "-198107", 35, 30, "-198107", "false"},
-                                    {-1, -1, "-10883793", 35, 30, "-10883793", "false"},
-                                    {-1, -1, "-145888", 35, 30, "-145888", "false"},
-                                    {-1, -1, "-46", 35, 30, "-46", "false"},
+    CastTestCaseArray test_cases = {{-1, -1, "-46", 35, 30, "-46", "false"},
                                     {-1, -1, "12272", 35, 30, "12272", "false"},
-                                    {-1, -1, "-1660173", 35, 30, "-1660173", "false"},
                                     {-1, -1, "-417", 35, 30, "-417", "false"},
-                                    {-1, -1, "-143904", 35, 30, "-143904", "false"},
                                     {-1, -1, "0", 35, 30, "0", "false"},
-                                    {-1, -1, "-744086", 35, 30, "-744086", "false"},
                                     {-1, -1, "126", 35, 30, "126", "false"},
                                     {-1, -1, "-43", 35, 30, "-43", "false"},
-                                    {-1, -1, "872259", 35, 30, "872259", "false"},
-                                    {-1, -1, "-12028863", 35, 30, "-12028863", "false"},
-                                    {-1, -1, "136778", 35, 30, "136778", "false"},
-                                    {-1, -1, "123", 35, 30, "123", "false"},
-                                    {-1, -1, "71722230", 35, 30, "71722230", "false"}};
+                                    {-1, -1, "123", 35, 30, "123", "false"}};
     test_cast_all<TYPE_INT, TYPE_DECIMAL128>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-198107", 35, 30, "", "true"},
+            {-1, -1, "-10883793", 35, 30, "", "true"},
+            {-1, -1, "-145888", 35, 30, "", "true"},
+            {-1, -1, "-1660173", 35, 30, "", "true"},
+            {-1, -1, "-143904", 35, 30, "", "true"},
+            {-1, -1, "-744086", 35, 30, "", "true"},
+            {-1, -1, "872259", 35, 30, "", "true"},
+            {-1, -1, "-12028863", 35, 30, "", "true"},
+            {-1, -1, "136778", 35, 30, "", "true"},
+            {-1, -1, "71722230", 35, 30, "", "true"}};
+    test_cast_all_fail<TYPE_INT, TYPE_DECIMAL128>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal32p9s0Abnormal) {
@@ -3055,8 +3078,8 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal3
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal32p9s9Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "-1", 9, 9, "-1", "false"}};
-    test_cast_all<TYPE_BIGINT, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-1", 9, 9, "", "true"}};
+    test_cast_all_fail<TYPE_BIGINT, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal32p7s4Abnormal) {
@@ -3072,12 +3095,16 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal3
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal32p7s4Normal) {
     CastTestCaseArray test_cases = {
-            {-1, -1, "-12", 7, 4, "-12", "false"},      {-1, -1, "49756", 7, 4, "49756", "false"},
-            {-1, -1, "-5", 7, 4, "-5", "false"},        {-1, -1, "3", 7, 4, "3", "false"},
-            {-1, -1, "0", 7, 4, "0", "false"},          {-1, -1, "-20656", 7, 4, "-20656", "false"},
-            {-1, -1, "-3", 7, 4, "-3", "false"},        {-1, -1, "-68840", 7, 4, "-68840", "false"},
-            {-1, -1, "-15980", 7, 4, "-15980", "false"}};
+            {-1, -1, "-12", 7, 4, "-12", "false"},
+            {-1, -1, "-5", 7, 4, "-5", "false"},
+            {-1, -1, "3", 7, 4, "3", "false"},
+            {-1, -1, "0", 7, 4, "0", "false"},          {-1, -1, "-3", 7, 4, "-3", "false"}};
     test_cast_all<TYPE_BIGINT, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "49756", 7, 4, "", "true"},
+            {-1, -1, "-20656", 7, 4, "", "true"},
+            {-1, -1, "-68840", 7, 4, "", "true"},
+            {-1, -1, "-15980", 7, 4, "", "true"}};
+    test_cast_all_fail<TYPE_BIGINT, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal64p18s0Normal) {
@@ -3203,10 +3230,11 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal6
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal64p15s13Normal) {
     CastTestCaseArray test_cases = {{-1, -1, "-1", 15, 13, "-1", "false"},
-                                    {-1, -1, "8061", 15, 13, "8061", "false"},
                                     {-1, -1, "0", 15, 13, "0", "false"},
                                     {-1, -1, "1", 15, 13, "1", "false"}};
     test_cast_all<TYPE_BIGINT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "8061", 15, 13, "", "true"}};
+    test_cast_all_fail<TYPE_BIGINT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal128p38s0Normal) {
@@ -3341,16 +3369,17 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal1
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromBigIntToDecimal128p35s30Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "18741679", 35, 30, "18741679", "false"},
-                                    {-1, -1, "-120", 35, 30, "-120", "false"},
-                                    {-1, -1, "-147012", 35, 30, "-147012", "false"},
+    CastTestCaseArray test_cases = {{-1, -1, "-120", 35, 30, "-120", "false"},
                                     {-1, -1, "899", 35, 30, "899", "false"},
                                     {-1, -1, "-4", 35, 30, "-4", "false"},
-                                    {-1, -1, "-736592", 35, 30, "-736592", "false"},
                                     {-1, -1, "3099", 35, 30, "3099", "false"},
-                                    {-1, -1, "-6307792", 35, 30, "-6307792", "false"},
                                     {-1, -1, "-1", 35, 30, "-1", "false"}};
     test_cast_all<TYPE_BIGINT, TYPE_DECIMAL128>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "18741679", 35, 30, "", "true"},
+            {-1, -1, "-147012", 35, 30, "", "true"},
+            {-1, -1, "-736592", 35, 30, "", "true"},
+            {-1, -1, "-6307792", 35, 30, "", "true"}};
+    test_cast_all_fail<TYPE_BIGINT, TYPE_DECIMAL128>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal32p9s0Abnormal) {
@@ -3376,9 +3405,10 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecima
                                     {-1, -1, "-11", 9, 0, "-11", "false"},
                                     {-1, -1, "-77722434", 9, 0, "-77722434", "false"},
                                     {-1, -1, "591132320", 9, 0, "591132320", "false"},
-                                    {-1, -1, "2035825664", 9, 0, "2035825664", "false"},
                                     {-1, -1, "-14569", 9, 0, "-14569", "false"}};
     test_cast_all<TYPE_LARGEINT, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "2035825664", 9, 0, "", "true"}};
+    test_cast_all_fail<TYPE_LARGEINT, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal32p9s2Abnormal) {
@@ -3481,12 +3511,13 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecima
                                     {-1, -1, "945146", 18, 0, "945146", "false"},
                                     {-1, -1, "8114474083", 18, 0, "8114474083", "false"},
                                     {-1, -1, "304044382111029", 18, 0, "304044382111029", "false"},
-                                    {-1, -1, "6991240578188397544", 18, 0, "6991240578188397544", "false"},
                                     {-1, -1, "501535", 18, 0, "501535", "false"},
                                     {-1, -1, "2193276", 18, 0, "2193276", "false"},
                                     {-1, -1, "479229", 18, 0, "479229", "false"},
                                     {-1, -1, "483131176200", 18, 0, "483131176200", "false"}};
     test_cast_all<TYPE_LARGEINT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "6991240578188397544", 18, 0, "", "true"}};
+    test_cast_all_fail<TYPE_LARGEINT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal64p18s2Abnormal) {
@@ -3569,8 +3600,8 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecima
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal64p18s18Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "1", 18, 18, "1", "false"}};
-    test_cast_all<TYPE_LARGEINT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "1", 18, 18, "", "true"}};
+    test_cast_all_fail<TYPE_LARGEINT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal64p15s13Abnormal) {
@@ -3596,9 +3627,9 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecima
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal64p15s13Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "-868634", 15, 13, "-868634", "false"},
-                                    {-1, -1, "166722", 15, 13, "166722", "false"}};
-    test_cast_all<TYPE_LARGEINT, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "-868634", 15, 13, "", "true"},
+            {-1, -1, "166722", 15, 13, "", "true"}};
+    test_cast_all_fail<TYPE_LARGEINT, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal128p38s0Normal) {
@@ -3757,12 +3788,13 @@ PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecima
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprIntegerTest, testCastFromLargeIntToDecimal128p35s30Normal) {
-    CastTestCaseArray test_cases = {{-1, -1, "19102097", 35, 30, "19102097", "false"},
-                                    {-1, -1, "-1427", 35, 30, "-1427", "false"},
+    CastTestCaseArray test_cases = {{-1, -1, "-1427", 35, 30, "-1427", "false"},
                                     {-1, -1, "-7755", 35, 30, "-7755", "false"},
-                                    {-1, -1, "1027", 35, 30, "1027", "false"},
-                                    {-1, -1, "125917", 35, 30, "125917", "false"}};
+                                    {-1, -1, "1027", 35, 30, "1027", "false"}};
     test_cast_all<TYPE_LARGEINT, TYPE_DECIMAL128>(test_cases);
+    CastTestCaseArray overflow_cases = {{-1, -1, "19102097", 35, 30, "", "true"},
+            {-1, -1, "125917", 35, 30, "", "true"}};
+    test_cast_all_fail<TYPE_LARGEINT, TYPE_DECIMAL128>(overflow_cases);
 }
 
 } // namespace starrocks

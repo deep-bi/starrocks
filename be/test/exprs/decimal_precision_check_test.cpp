@@ -28,7 +28,9 @@
 #include <string>
 
 #include "exprs/decimal_cast_expr_test_helper.h"
+#include "exprs/expr_context.h"
 #include "exprs/overflow.h"
+#include "runtime/runtime_state.h"
 
 namespace starrocks {
 
@@ -315,8 +317,14 @@ bool cast_reports_error(const std::string& value, int from_precision, int from_s
     cast_node.child_type = to_thrift(FromType);
     auto cast_expr = std::unique_ptr<Expr>(VectorizedCastExprFactory::from_thrift(cast_node, true));
     cast_expr->add_child(&from_expr);
+    // The overflow mode is taken from the context: without one the cast returns NULL.
+    TQueryOptions query_options;
+    query_options.__set_overflow_mode(TOverflowMode::REPORT_ERROR);
+    RuntimeState state(TUniqueId(), query_options, TQueryGlobals(), nullptr);
+    ExprContext context(cast_expr.get());
+    EXPECT_TRUE(context.prepare(&state).ok());
     try {
-        auto result = cast_expr->evaluate_checked(nullptr, nullptr);
+        auto result = cast_expr->evaluate_checked(&context, nullptr);
         return !result.ok();
     } catch (const std::exception&) {
         return true;

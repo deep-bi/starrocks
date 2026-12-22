@@ -97,9 +97,10 @@ PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDec
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDecimal32p9s9Normal) {
     CastTestCaseArray test_cases = {{27, 9, "0.003401051", 9, 9, "0.003401051", "false"},
                                     {27, 9, "0.029229643", 9, 9, "0.029229643", "false"},
-                                    {27, 9, "2.038486781", 9, 9, "2.038486781", "false"},
                                     {27, 9, "0.004076438", 9, 9, "0.004076438", "false"}};
     test_cast_all<TYPE_DECIMALV2, TYPE_DECIMAL32>(test_cases);
+    CastTestCaseArray overflow_cases = {{27, 9, "2.038486781", 9, 9, "", "true"}};
+    test_cast_all_fail<TYPE_DECIMALV2, TYPE_DECIMAL32>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDecimal32p7s4Abnormal) {
@@ -176,11 +177,12 @@ PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDec
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDecimal64p18s2Normal) {
-    CastTestCaseArray test_cases = {{27, 9, "82104978565776236.499001852", 18, 2, "82104978565776236.50", "false"},
-                                    {27, 9, "0.038265569", 18, 2, "0.04", "false"},
-                                    {27, 9, "14457467672844002.888798884", 18, 2, "14457467672844002.89", "false"},
+    CastTestCaseArray test_cases = {{27, 9, "0.038265569", 18, 2, "0.04", "false"},
                                     {27, 9, "5908727848949.027063941", 18, 2, "5908727848949.03", "false"}};
     test_cast_all<TYPE_DECIMALV2, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{27, 9, "82104978565776236.499001852", 18, 2, "", "true"},
+            {27, 9, "14457467672844002.888798884", 18, 2, "", "true"}};
+    test_cast_all_fail<TYPE_DECIMALV2, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDecimal64p18s9Abnormal) {
@@ -257,14 +259,15 @@ PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDec
 
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDecimal64p15s13Normal) {
     CastTestCaseArray test_cases = {{27, 9, "0.457540339", 15, 13, "0.4575403390000", "false"},
-                                    {27, 9, "245306.625284238", 15, 13, "245306.6252842380000", "false"},
                                     {27, 9, "0E-9", 15, 13, "0", "false"},
                                     {27, 9, "0.000064730", 15, 13, "0.0000647300000", "false"},
                                     {27, 9, "6.661261897", 15, 13, "6.6612618970000", "false"},
                                     {27, 9, "0.000004887", 15, 13, "0.0000048870000", "false"},
-                                    {27, 9, "31.711540558", 15, 13, "31.7115405580000", "false"},
-                                    {27, 9, "1556.221515497", 15, 13, "1556.2215154970000", "false"}};
+                                    {27, 9, "31.711540558", 15, 13, "31.7115405580000", "false"}};
     test_cast_all<TYPE_DECIMALV2, TYPE_DECIMAL64>(test_cases);
+    CastTestCaseArray overflow_cases = {{27, 9, "245306.625284238", 15, 13, "", "true"},
+            {27, 9, "1556.221515497", 15, 13, "", "true"}};
+    test_cast_all_fail<TYPE_DECIMALV2, TYPE_DECIMAL64>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDecimal128p38s0Normal) {
@@ -414,9 +417,10 @@ PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimalv2ToDec
     CastTestCaseArray test_cases = {
             {27, 9, "81817.236874799", 35, 30, "81817.236874799000000000000000000000", "false"},
             {27, 9, "9.59E-7", 35, 30, "0.000000959000000000000000000000", "false"},
-            {27, 9, "0.810787038", 35, 30, "0.810787038000000000000000000000", "false"},
-            {27, 9, "150886.376030385", 35, 30, "150886.376030385000000000000000000000", "false"}};
+            {27, 9, "0.810787038", 35, 30, "0.810787038000000000000000000000", "false"}};
     test_cast_all<TYPE_DECIMALV2, TYPE_DECIMAL128>(test_cases);
+    CastTestCaseArray overflow_cases = {{27, 9, "150886.376030385", 35, 30, "", "true"}};
+    test_cast_all_fail<TYPE_DECIMALV2, TYPE_DECIMAL128>(overflow_cases);
 }
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimal32p9s0ToDecimalv2Normal) {
     CastTestCaseArray test_cases = {{9, 0, "811615893", 27, 9, "811615893.000000000", "false"},
@@ -762,28 +766,28 @@ PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimal128p38s
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimal128p38s18ToDecimalv2Normal) {
-    CastTestCaseArray test_cases = {{38, 18, "519055250449595530.591732025777232573", 27, 9, "519055250449595530.591732026", "false"},
+    CastTestCaseArray test_cases = {
+            {38, 18, "-99999999794114130603.891439218809040983", 27, 9, "-99999999794114130603.891439219", "false"},
+            {38, 18, "519055250449595530.591732025777232573", 27, 9, "519055250449595530.591732026", "false"},
+            {38, 18, "-99999999849093024560.812745431261941583", 27, 9, "-99999999849093024560.812745431", "false"},
             {38, 18, "0.002746590043933196", 27, 9, "0.002746590", "false"},
             {38, 18, "0.002498928328685434", 27, 9, "0.002498928", "false"},
+            {38, 18, "-99999999999999999999.998183744169415151", 27, 9, "-99999999999999999999.998183744", "false"},
             {38, 18, "1513553.737075384844376548", 27, 9, "1513553.737075385", "false"},
             {38, 18, "319698606305645435.865999865375876763", 27, 9, "319698606305645435.865999865", "false"},
+            {38, 18, "-99999999999999999999.996233071308760470", 27, 9, "-99999999999999999999.996233071", "false"},
+            {38, 18, "-99999999807202768288.562415424436416800", 27, 9, "-99999999807202768288.562415424", "false"},
+            {38, 18, "-99999999999999999696.086472212375606529", 27, 9, "-99999999999999999696.086472212", "false"},
             {38, 18, "7.2E-17", 27, 9, "0E-9", "false"},
             {38, 18, "1.98802331178E-7", 27, 9, "1.99E-7", "false"},
             {38, 18, "1.989061531E-9", 27, 9, "2E-9", "false"},
+            {38, 18, "-99999999999999999999.999999999996440309", 27, 9, "-100000000000000000000.000000000", "false"},
             {38, 18, "1.0864929E-11", 27, 9, "0E-9", "false"},
+            {38, 18, "-99999999999999999999.999998037596050179", 27, 9, "-99999999999999999999.999998038", "false"},
             {38, 18, "5.3009E-14", 27, 9, "0E-9", "false"},
             {38, 18, "2.09067032212E-7", 27, 9, "2.09E-7", "false"},
             {38, 18, "9.59956E-13", 27, 9, "0E-9", "false"}};
     test_cast_all<TYPE_DECIMAL128, TYPE_DECIMALV2>(test_cases);
-    CastTestCaseArray overflow_cases = {{38, 18, "-99999999794114130603.891439218809040983", 27, 9, "", "true"},
-            {38, 18, "-99999999849093024560.812745431261941583", 27, 9, "", "true"},
-            {38, 18, "-99999999999999999999.998183744169415151", 27, 9, "", "true"},
-            {38, 18, "-99999999999999999999.996233071308760470", 27, 9, "", "true"},
-            {38, 18, "-99999999807202768288.562415424436416800", 27, 9, "", "true"},
-            {38, 18, "-99999999999999999696.086472212375606529", 27, 9, "", "true"},
-            {38, 18, "-99999999999999999999.999999999996440309", 27, 9, "", "true"},
-            {38, 18, "-99999999999999999999.999998037596050179", 27, 9, "", "true"}};
-    test_cast_all_fail<TYPE_DECIMAL128, TYPE_DECIMALV2>(overflow_cases);
 }
 
 PARALLEL_TEST(VectorizedDecimalCastExprDecimalV2Test, testCastFromDecimal128p35s30ToDecimalv2Normal) {
