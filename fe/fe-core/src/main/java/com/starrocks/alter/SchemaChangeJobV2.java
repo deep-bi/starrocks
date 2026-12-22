@@ -169,6 +169,9 @@ public class SchemaChangeJobV2 extends AlterJobV2 {
     private boolean indexChange = false;
     @SerializedName(value = "indexes")
     private List<Index> indexes = null;
+    // True if every clause of the ALTER adds or drops an index (ADD INDEX, DROP INDEX). Not persisted, so a job
+    // read back from the edit log, as on a new leader, has it false.
+    private boolean indexOnlyChange = false;
 
     // The schema change job will wait all transactions before this txn id finished, then send the schema change tasks.
     @SerializedName(value = "watershedTxnId")
@@ -248,6 +251,14 @@ public class SchemaChangeJobV2 extends AlterJobV2 {
     public void setAlterIndexInfo(boolean indexChange, List<Index> indexes) {
         this.indexChange = indexChange;
         this.indexes = indexes;
+    }
+
+    public void setIndexOnlyChange(boolean indexOnlyChange) {
+        this.indexOnlyChange = indexOnlyChange;
+    }
+
+    public boolean isIndexOnlyChange() {
+        return indexOnlyChange;
     }
 
     public long getStartTime() {

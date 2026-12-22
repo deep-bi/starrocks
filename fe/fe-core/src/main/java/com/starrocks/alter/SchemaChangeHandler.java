@@ -2061,7 +2061,14 @@ public class SchemaChangeHandler extends AlterHandler {
         }
 
         if (!fastSchemaEvolution) {
-            return createJob(schemaChangeData);
+            AlterJobV2 job = createJob(schemaChangeData);
+            if (job instanceof SchemaChangeJobV2) {
+                // while a job whose ALTER only adds or drops indexes runs, loads may keep the open partition
+                // limit (see OlapTableSink.isUnderIndexOnlyChange)
+                ((SchemaChangeJobV2) job).setIndexOnlyChange(alterClauses.stream()
+                        .allMatch(clause -> clause instanceof CreateIndexClause || clause instanceof DropIndexClause));
+            }
+            return job;
         } else if (RunMode.isSharedNothingMode()) {
             fastSchemaEvolutionInShareNothingMode(schemaChangeData);
             return null;
