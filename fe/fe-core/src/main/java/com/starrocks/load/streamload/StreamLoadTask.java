@@ -215,6 +215,11 @@ public class StreamLoadTask extends AbstractTxnStateChangeCallback
         lock.readLock().unlock();
     }
 
+    // Gson runs the field initializers only if there is a no-argument constructor. Without it, type is null in a
+    // task restored from the journal or an image.
+    public StreamLoadTask() {
+    }
+
     public StreamLoadTask(long id, Database db, OlapTable table, String label, String user, String clientIp,
                           long timeoutMs, long createTimeMs, boolean isRoutineLoad, long warehouseId) {
         this(id, db, table, label, user, clientIp, timeoutMs, 1, 0, createTimeMs, warehouseId);
