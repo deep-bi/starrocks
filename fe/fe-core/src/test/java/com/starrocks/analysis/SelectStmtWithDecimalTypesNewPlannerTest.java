@@ -791,21 +791,13 @@ public class SelectStmtWithDecimalTypesNewPlannerTest {
         String sql = "select avg(distinct col_decimal32p9s2), avg(distinct col_decimal64p13s0), " +
                 "avg(distinct col_decimal128p20s3) from db1.decimal_table";
         String plan = removeSlotIds(UtFrameUtils.getVerboseFragmentPlan(ctx, sql));
-        String[] expectSnippets = {
-                "  |  6 <-> [9: sum, DECIMAL128(38,2), true] / " +
-                        "cast([11: count, BIGINT, false] as DECIMAL128(38,0))\n" +
-                        "  |  7 <-> [13: sum, DECIMAL128(38,0), true] / " +
-                        "cast([15: count, BIGINT, false] as DECIMAL128(38,0))\n" +
-                        "  |  8 <-> [17: sum, DECIMAL128(38,3), true] / " +
-                        "cast([19: count, BIGINT, false] as DECIMAL128(38,0))",
-                "multi_distinct_sum[([10: col_decimal32p9s2, DECIMAL32(9,2), false]); args: DECIMAL32; result: VARBINARY",
-                "multi_distinct_sum[([14: col_decimal64p13s0, DECIMAL64(13,0), false]); args: DECIMAL64; result: VARBINARY",
-                "multi_distinct_sum[([18: col_decimal128p20s3, DECIMAL128(20,3), true]); args: DECIMAL128; result: VARBINARY",
-                "multi_distinct_sum[([9: sum, VARBINARY, true]); args: DECIMAL32; result: DECIMAL128(38,2)",
-                "multi_distinct_sum[([13: sum, VARBINARY, true]); args: DECIMAL64; result: DECIMAL128(38,0)",
-                "multi_distinct_sum[([17: sum, VARBINARY, true]); args: DECIMAL128; result: DECIMAL128(38,3)",
-        };
-        Assertions.assertTrue(Arrays.asList(expectSnippets).stream().allMatch(s -> plan.contains(removeSlotIds(s))));
+        // Decimal avg(distinct) is not split into sum / count: the sum may not fit its precision while the average does.
+        for (String column : new String[] {"col_decimal32p9s2", "col_decimal64p13s0", "col_decimal128p20s3"}) {
+            Assertions.assertTrue(plan.contains("avg[([" + column + ","), plan);
+        }
+        Assertions.assertFalse(plan.contains("multi_distinct_sum"), plan);
+        Assertions.assertFalse(plan.contains("sum["), plan);
+        Assertions.assertFalse(plan.contains("count["), plan);
         ctx.getSessionVariable().setNewPlanerAggStage(oldStage);
     }
 

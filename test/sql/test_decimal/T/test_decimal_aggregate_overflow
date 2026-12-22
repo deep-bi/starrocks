@@ -78,3 +78,20 @@ select sum(d) from agg_overflow256 where k = 1;
 select sum(d) from agg_overflow256;
 select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ sum(d) from agg_overflow256;
 select k, sum(d) over (order by k rows between 1 preceding and current row) from agg_overflow256 order by k;
+
+-- AVG(DISTINCT) is not NULL when only the sum of the distinct values does not fit the precision.
+CREATE TABLE avg_distinct_large (
+  k INT NOT NULL,
+  d128 DECIMAL(38,18) NOT NULL,
+  d256 DECIMAL(76,20) NOT NULL,
+  s DECIMAL(10,0) NOT NULL
+) DUPLICATE KEY(k) DISTRIBUTED BY HASH(k) BUCKETS 1 PROPERTIES ("replication_num" = "1");
+INSERT INTO avg_distinct_large VALUES
+  (1, 90000000000000000000, 90000000000000000000000000000000000000000000000000000000, 1),
+  (2, 80000000000000000000, 80000000000000000000000000000000000000000000000000000000, 3),
+  (3, 80000000000000000000, 80000000000000000000000000000000000000000000000000000000, 3);
+set prefer_cte_rewrite = true;
+select avg(distinct d128), avg(distinct d256), avg(distinct s) from avg_distinct_large;
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ avg(distinct d128), avg(distinct d256), avg(distinct s) from avg_distinct_large;
+set prefer_cte_rewrite = false;
+select avg(distinct d128), avg(distinct d256), avg(distinct s) from avg_distinct_large;
