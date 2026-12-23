@@ -23,8 +23,6 @@ import com.starrocks.analysis.HintNode;
 import com.starrocks.analysis.JoinOperator;
 import com.starrocks.catalog.Function;
 import com.starrocks.catalog.FunctionSet;
-import com.starrocks.catalog.ScalarType;
-import com.starrocks.catalog.Type;
 import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.analyzer.DecimalV3FunctionAnalyzer;
 import com.starrocks.sql.optimizer.ExpressionContext;
@@ -44,7 +42,6 @@ import com.starrocks.sql.optimizer.operator.logical.LogicalJoinOperator;
 import com.starrocks.sql.optimizer.operator.logical.LogicalProjectOperator;
 import com.starrocks.sql.optimizer.operator.scalar.BinaryPredicateOperator;
 import com.starrocks.sql.optimizer.operator.scalar.CallOperator;
-import com.starrocks.sql.optimizer.operator.scalar.CastOperator;
 import com.starrocks.sql.optimizer.operator.scalar.ColumnRefOperator;
 import com.starrocks.sql.optimizer.operator.scalar.ScalarOperator;
 import com.starrocks.sql.optimizer.rewrite.ReplaceColumnRefRewriter;
@@ -242,7 +239,8 @@ public class MultiDistinctByCTERewriter {
             if (aggCallOperator.getFnName().equalsIgnoreCase(FunctionSet.COUNT) ||
                     aggCallOperator.getFnName().equalsIgnoreCase(FunctionSet.SUM) ||
                     aggCallOperator.getFnName().equalsIgnoreCase(FunctionSet.ARRAY_AGG) ||
-                    aggCallOperator.getFnName().equalsIgnoreCase(FunctionSet.GROUP_CONCAT)) {
+                    aggCallOperator.getFnName().equalsIgnoreCase(FunctionSet.GROUP_CONCAT) ||
+                    isDecimalAvg(aggCallOperator)) {
                 allCteConsumes.offer(buildCountSumDistinctCTEConsume(distinctAggRef, aggCallOperator,
                         aggregate, cteProduce, factory));
                 consumeAggCallMap.put(aggCallOperator, distinctAggRef);
@@ -255,7 +253,8 @@ public class MultiDistinctByCTERewriter {
         // Deal with avg(distinct xx) function, because avg needs to compute count and sum, there can use the aggregate
         // node with sum/count function directly if these aggregate node has generated before.
         Map<ColumnRefOperator, CallOperator> distinctAvgAggregate = aggregate.getAggregations().entrySet().stream().
-                filter(kv -> kv.getValue().getFnName().equalsIgnoreCase(FunctionSet.AVG)).collect(Collectors.toMap(
+                filter(kv -> kv.getValue().getFnName().equalsIgnoreCase(FunctionSet.AVG) && !isDecimalAvg(kv.getValue()))
+                .collect(Collectors.toMap(
                         Map.Entry::getKey, Map.Entry::getValue));
         if (!distinctAvgAggregate.isEmpty()) {
             for (Map.Entry<ColumnRefOperator, CallOperator> aggregation : distinctAvgAggregate.entrySet()) {
@@ -280,27 +279,19 @@ public class MultiDistinctByCTERewriter {
 
                 CallOperator distinctAvgCallOperator = new CallOperator(FunctionSet.DIVIDE, avgCallOperator.getType(),
                         Lists.newArrayList(sumColumnRef, countColumnRef));
-                Type avgCallOperatorType = avgCallOperator.getType();
-                if (avgCallOperatorType.isDecimalV3()) {
-                    // There is not need to apply ImplicitCastRule to divide operator of decimal types.
-                    // but we should cast BIGINT-typed countColRef into DECIMAL(38,0).
-                    // TODO(stephen): support auto scale up decimal precision
-                    ScalarType decimalType;
-                    if (avgCallOperatorType.isDecimal256()) {
-                        decimalType = ScalarType.createDecimalV3NarrowestType(76, 0);
-                    } else {
-                        decimalType = ScalarType.createDecimalV3NarrowestType(38, 0);
-                    }
-                    distinctAvgCallOperator.getChildren().set(
-                            1, new CastOperator(decimalType, distinctAvgCallOperator.getChild(1), true));
-                } else {
-                    distinctAvgCallOperator = (CallOperator) scalarRewriter.rewrite(distinctAvgCallOperator,
-                            Lists.newArrayList(new ImplicitCastRule()));
-                }
+                distinctAvgCallOperator = (CallOperator) scalarRewriter.rewrite(distinctAvgCallOperator,
+                        Lists.newArrayList(new ImplicitCastRule()));
                 projectionMap.put(aggregation.getKey(), distinctAvgCallOperator);
             }
         }
         return allCteConsumes;
+    }
+
+    // A decimal avg must not be split into sum / count: the sum is checked against the precision of its own type, so
+    // the average would be NULL (or an error) although it fits the result type. It gets its own consume instead,
+    // where it is planned as avg over the distinct values and only the average itself is checked.
+    private static boolean isDecimalAvg(CallOperator call) {
+        return call.getFnName().equalsIgnoreCase(FunctionSet.AVG) && call.getType().isDecimalV3();
     }
 
     private CallOperator buildDistinctAggCall(CallOperator avgCallOperator, String functionName) {

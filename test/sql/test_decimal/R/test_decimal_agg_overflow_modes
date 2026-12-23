@@ -1,0 +1,263 @@
+-- name: test_decimal_agg_overflow_modes
+DROP DATABASE IF EXISTS test_decimal_agg_overflow_modes;
+-- result:
+-- !result
+CREATE DATABASE test_decimal_agg_overflow_modes;
+-- result:
+-- !result
+USE test_decimal_agg_overflow_modes;
+-- result:
+-- !result
+CREATE TABLE t (id INT, k INT, v DECIMAL(38,18))
+DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4 PROPERTIES ("replication_num" = "1");
+-- result:
+-- !result
+INSERT INTO t VALUES (1, 1, 60000000000000000000), (2, 1, 60000000000000000000), (3, 1, 60000000000000000000), (4, 2, 1), (5, 2, 2), (6, 2, 3), (7, 3, 60000000000000000000), (8, 3, 60000000000000000000), (9, 3, -60000000000000000000);
+-- result:
+-- !result
+INSERT INTO t SELECT 1000 + generate_series, 100 + generate_series, 1 FROM TABLE(generate_series(1, 5000));
+-- result:
+-- !result
+CREATE TABLE w (id INT, v DECIMAL(38,18))
+DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES ("replication_num" = "1");
+-- result:
+-- !result
+INSERT INTO w VALUES (1, 60000000000000000000), (2, 60000000000000000000), (3, 1), (4, 1), (5, 1);
+-- result:
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1) */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+1	None	None
+2	6.000000000000000000	2.000000000000000000
+3	60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1) */ sum(v), avg(v) from t where k = 1;
+-- result:
+None	None
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1) */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1) */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4) */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+1	None	None
+2	6.000000000000000000	2.000000000000000000
+3	60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4) */ sum(v), avg(v) from t where k = 1;
+-- result:
+None	None
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4) */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4) */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2) */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+1	None	None
+2	6.000000000000000000	2.000000000000000000
+3	60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2) */ sum(v), avg(v) from t where k = 1;
+-- result:
+None	None
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2) */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2) */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2) */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+1	None	None
+2	6.000000000000000000	2.000000000000000000
+3	60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2) */ sum(v), avg(v) from t where k = 1;
+-- result:
+None	None
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2) */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2) */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1, sql_mode='ERROR_IF_OVERFLOW') */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 1;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=1, sql_mode='ERROR_IF_OVERFLOW') */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4, sql_mode='ERROR_IF_OVERFLOW') */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 1;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, pipeline_dop=4, sql_mode='ERROR_IF_OVERFLOW') */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 1;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=false, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ k, sum(v), avg(v) from t where k <= 3 group by k order by k;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 1;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ sum(v), avg(v) from t where k = 3;
+-- result:
+60000000000000000000.000000000000000000	20000000000000000000.000000000000000000
+-- !result
+select /*+ SET_VAR(new_planner_agg_stage=2, enable_spill=true, spill_mode='force', spillable_operator_mask=2, enable_agg_spill_preaggregation=true, pipeline_dop=2, sql_mode='ERROR_IF_OVERFLOW') */ count(*), count(sm), min(sm), max(sm) from (select k, sum(v) sm from t where k >= 2 group by k) x;
+-- result:
+5002	5002	1.000000000000000000	60000000000000000000.000000000000000000
+-- !result
+select id, sum(v) over (order by id rows between 1 preceding and current row) from w order by id;
+-- result:
+1	60000000000000000000.000000000000000000
+2	None
+3	60000000000000000001.000000000000000000
+4	2.000000000000000000
+5	2.000000000000000000
+-- !result
+select id, avg(v) over (order by id rows between 1 preceding and current row) from w order by id;
+-- result:
+1	60000000000000000000.000000000000000000
+2	60000000000000000000.000000000000000000
+3	30000000000000000000.500000000000000000
+4	1.000000000000000000
+5	1.000000000000000000
+-- !result
+select id, sum(v) over (order by id rows between current row and 1 following) from w order by id;
+-- result:
+1	None
+2	60000000000000000001.000000000000000000
+3	2.000000000000000000
+4	2.000000000000000000
+5	1.000000000000000000
+-- !result
+select id, sum(v) over (order by id rows between unbounded preceding and current row) from w order by id;
+-- result:
+1	60000000000000000000.000000000000000000
+2	None
+3	None
+4	None
+5	None
+-- !result
+select id, sum(v) over (order by id rows between 2 preceding and 2 following) from w order by id;
+-- result:
+1	None
+2	None
+3	None
+4	60000000000000000003.000000000000000000
+5	3.000000000000000000
+-- !result
+select id, sum(v) over (order by id rows between 2 preceding and 1 preceding) from w order by id;
+-- result:
+1	None
+2	60000000000000000000.000000000000000000
+3	None
+4	60000000000000000001.000000000000000000
+5	2.000000000000000000
+-- !result
+select id, sum(v) over () from w where id >= 3 order by id;
+-- result:
+3	3.000000000000000000
+4	3.000000000000000000
+5	3.000000000000000000
+-- !result
+select id, sum(v) over (partition by k order by id rows between unbounded preceding and current row) from t where k = 2 order by id;
+-- result:
+4	1.000000000000000000
+5	3.000000000000000000
+6	6.000000000000000000
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, sum(v) over (order by id rows between 1 preceding and current row) from w order by id;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, avg(v) over (order by id rows between 1 preceding and current row) from w order by id;
+-- result:
+1	60000000000000000000.000000000000000000
+2	60000000000000000000.000000000000000000
+3	30000000000000000000.500000000000000000
+4	1.000000000000000000
+5	1.000000000000000000
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, sum(v) over (order by id rows between current row and 1 following) from w order by id;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, sum(v) over (order by id rows between unbounded preceding and current row) from w order by id;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, sum(v) over (order by id rows between 2 preceding and 2 following) from w order by id;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, sum(v) over (order by id rows between 2 preceding and 1 preceding) from w order by id;
+-- result:
+[REGEX]^E: .*overflow.*
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, sum(v) over () from w where id >= 3 order by id;
+-- result:
+3	3.000000000000000000
+4	3.000000000000000000
+5	3.000000000000000000
+-- !result
+select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ id, sum(v) over (partition by k order by id rows between unbounded preceding and current row) from t where k = 2 order by id;
+-- result:
+4	1.000000000000000000
+5	3.000000000000000000
+6	6.000000000000000000
+-- !result

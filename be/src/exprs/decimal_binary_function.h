@@ -54,11 +54,14 @@ struct DecimalBinaryFunction {
         [[maybe_unused]] const auto scale_factor = get_scale_factor<LhsCppType>(adjust_scale);
         [[maybe_unused]] auto overflow = false;
 
+        // Division scales its dividend inside the operator, fused with the division itself, so that an
+        // intermediate product that does not fit the type does not cause an overflow when the quotient fits.
+        constexpr bool fused_div_scaling = adjust_left && is_div_op<Op> && has_wider_decimal_type<LhsCppType>;
         // if lhs is a const column and needs to adjust, adjust lhs outside of loop.
         if constexpr (lhs_is_const) {
             lhs_datum = lhs_data[0];
             // adjust left operand
-            if constexpr (adjust_left) {
+            if constexpr (adjust_left && !fused_div_scaling) {
                 overflow = DecimalV3Cast::scale_up<LhsCppType, LhsCppType, check_overflow<overflow_mode>>(
                         lhs_datum, scale_factor, &lhs_datum);
                 // adjusting operand generates decimal overflow
@@ -81,13 +84,13 @@ struct DecimalBinaryFunction {
 
         for (auto i = 0; i < num_rows; ++i) {
             if constexpr (lhs_is_const && rhs_is_const) {
-                overflow = BinaryOperator::template apply<check_overflow<overflow_mode>, false, LhsCppType, RhsCppType,
-                                                          ResultCppType>(lhs_datum, rhs_datum, &result_data[i],
-                                                                         scale_factor);
+                overflow = BinaryOperator::template apply<check_overflow<overflow_mode>, fused_div_scaling,
+                                                          LhsCppType, RhsCppType, ResultCppType>(
+                        lhs_datum, rhs_datum, &result_data[i], scale_factor);
             } else if constexpr (lhs_is_const) {
-                overflow = BinaryOperator::template apply<check_overflow<overflow_mode>, false, LhsCppType, RhsCppType,
-                                                          ResultCppType>(lhs_datum, rhs_data[i], &result_data[i],
-                                                                         scale_factor);
+                overflow = BinaryOperator::template apply<check_overflow<overflow_mode>, fused_div_scaling,
+                                                          LhsCppType, RhsCppType, ResultCppType>(
+                        lhs_datum, rhs_data[i], &result_data[i], scale_factor);
             } else if constexpr (rhs_is_const) {
                 overflow = BinaryOperator::template apply<check_overflow<overflow_mode>, adjust_left, LhsCppType,
                                                           RhsCppType, ResultCppType>(lhs_data[i], rhs_datum,

@@ -2956,10 +2956,10 @@ TEST_F(DecimalBinaryFunctionTest, test_decimal64p18s15_sub_decimal64p18s15_eq_de
 using DecimalOverflowTestCase = std::tuple<std::string, std::string, std::string, bool>;
 using DecimalOverflowTestCaseArray = std::vector<DecimalOverflowTestCase>;
 TEST_F(DecimalBinaryFunctionTest, test_decimal128p38s16_div_decimal128p38s16_eq_decimal128p38s16) {
-    DecimalOverflowTestCaseArray test_cases = {{"1384931237.28", "1382967695.28", "0", true},
-                                               {"384931237.28", "1382967695.28", "0", true},
-                                               {"84931237.28", "1382967695.28", "0", true},
-                                               {"4931237.28", "1382967695.28", "0", true},
+    DecimalOverflowTestCaseArray test_cases = {{"1384931237.28", "1382967695.28", "1.0014198032294619", false},
+                                               {"384931237.28", "1382967695.28", "0.2783371141594639", false},
+                                               {"84931237.28", "1382967695.28", "0.0614123074384645", false},
+                                               {"4931237.28", "1382967695.28", "0.0035656923128646", false},
                                                {"931237.28", "1382967695.28", "0.0006733615565846", false},
                                                {"-931237.28", "1382967695.28", "-0.0006733615565846", false}};
     DecimalTestCaseArray test_case_array;
@@ -2975,8 +2975,8 @@ TEST_F(DecimalBinaryFunctionTest, test_decimal128p38s16_div_decimal128p38s16_eq_
 }
 
 TEST_F(DecimalBinaryFunctionTest, test_decimal128p38s15_div_decimal128p38s15_eq_decimal128p38s15) {
-    DecimalOverflowTestCaseArray test_cases = {{"1384931237.28", "1382967695.28", "0", true},
-                                               {"384931237.28", "1382967695.28", "0", true},
+    DecimalOverflowTestCaseArray test_cases = {{"1384931237.28", "1382967695.28", "1.001419803229462", false},
+                                               {"384931237.28", "1382967695.28", "0.278337114159464", false},
                                                {"84931237.28", "1382967695.28", "0.061412307438464", false},
                                                {"4931237.28", "1382967695.28", "0.003565692312865", false},
                                                {"931237.28", "1382967695.28", "0.000673361556585", false},
