@@ -67,9 +67,11 @@ struct AvgAggregateState {
     int64_t count = 0;
 };
 
-// CheckOverflow: the decimal AVG of the query engine (decimal_avg). The accumulated sum must fit the declared
-// precision of the result type, otherwise the result is NULL, or an error with ERROR_IF_OVERFLOW (see
-// DecimalSumOverflow). The overflow flag is carried by the sum of the state. It is off for the other instantiations.
+// CheckOverflow: the decimal AVG of the query engine (decimal_avg). The average must fit the precision of the result
+// type, otherwise the result is NULL, or an error with ERROR_IF_OVERFLOW. The accumulated sum may exceed that
+// precision, but an overflow of its integer type is remembered in the sum itself (see DecimalSumOverflow) and also
+// makes the result overflow. CheckOverflow is off for the other instantiations.
+
 // Null predicate of the nullable wrapper of decimal_sum: the result is NULL when the sum overflowed the integer type
 // or does not fit the precision (NULL mode only, with ERROR_IF_OVERFLOW sum reports the error itself).
 // decimal_sum keeps its sum in the first member of the state as well (see SumAggregateState), so the state type
