@@ -1,0 +1,45 @@
+-- name: test_decimal_precision_check
+CREATE TABLE precision_check (
+  id INT NOT NULL,
+  a DECIMAL(38,0) NOT NULL,
+  p DECIMAL(18,0) NOT NULL,
+  s DECIMAL(38,10) NOT NULL,
+  n DECIMAL(76,0) NOT NULL,
+  i INT NOT NULL,
+  b BIGINT NOT NULL
+) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES ("replication_num" = "1");
+INSERT INTO precision_check VALUES
+  (1, 60000000000000000000000000000000000000, 600000000000000000, 1234567890123456789012345678.1234567890, 6000000000000000000000000000000000000000000000000000000000000000000000000000, 2147483647, 12345678901),
+  (2, 1, 1, 1.5, 1, 1, 1);
+SELECT id, a + a FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, a + a FROM precision_check ORDER BY id;
+SELECT id, a - (0 - a) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, a - (0 - a) FROM precision_check ORDER BY id;
+SELECT id, a * 2 FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, a * 2 FROM precision_check ORDER BY id;
+SELECT id, a / CAST(0.5 AS DECIMAL(38,1)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, a / CAST(0.5 AS DECIMAL(38,1)) FROM precision_check ORDER BY id;
+SELECT id, p + p FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, p + p FROM precision_check ORDER BY id;
+SELECT id, n + n FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, n + n FROM precision_check ORDER BY id;
+SELECT id, n * 2 FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, n * 2 FROM precision_check ORDER BY id;
+SELECT id, CAST(s AS DECIMAL(20,10)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(s AS DECIMAL(20,10)) FROM precision_check ORDER BY id;
+SELECT id, CAST(s AS DECIMAL(30,10)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(s AS DECIMAL(30,10)) FROM precision_check ORDER BY id;
+SELECT id, CAST(s AS DECIMAL(37,10)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(s AS DECIMAL(37,10)) FROM precision_check ORDER BY id;
+SELECT id, CAST(i AS DECIMAL(9,0)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(i AS DECIMAL(9,0)) FROM precision_check ORDER BY id;
+SELECT id, CAST(b AS DECIMAL(10,0)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(b AS DECIMAL(10,0)) FROM precision_check ORDER BY id;
+SELECT id, CAST(b AS DECIMAL(12,0)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(b AS DECIMAL(12,0)) FROM precision_check ORDER BY id;
+SELECT id, CAST(a AS DECIMAL(18,0)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(a AS DECIMAL(18,0)) FROM precision_check ORDER BY id;
+SELECT id, CAST(p AS DECIMAL(18,2)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(p AS DECIMAL(18,2)) FROM precision_check ORDER BY id;
+SELECT id, CAST(n AS DECIMAL(38,0)) FROM precision_check ORDER BY id;
+SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ id, CAST(n AS DECIMAL(38,0)) FROM precision_check ORDER BY id;

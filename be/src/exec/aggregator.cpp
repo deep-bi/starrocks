@@ -223,6 +223,13 @@ void AggregatorParams::init() {
             agg_fn_types[i] = {return_type, serde_type, arg_typedescs, has_nullable_child, is_nullable};
             agg_fn_types[i].is_always_nullable_result =
                     ALWAYS_NULLABLE_RESULT_AGG_FUNCS.contains(fn.name.function_name);
+            // The decimal sum and avg return NULL when the result overflows the declared precision (unless
+            // ERROR_IF_OVERFLOW is set), even if the input has no NULL. The result column must be able to hold it.
+            if (!arg_typedescs.empty() &&
+                (fn.name.function_name == "sum" || fn.name.function_name == "avg") &&
+                is_decimalv3_field_type(arg_typedescs[0].type)) {
+                agg_fn_types[i].is_always_nullable_result = true;
+            }
             if (fn.__isset.agg_state_desc && fn.name.function_name.ends_with(AGG_STATE_IF_SUFFIX)) {
                 agg_fn_types[i].is_always_nullable_result = true;
                 agg_fn_types[i].serialize_always_nullable = true;

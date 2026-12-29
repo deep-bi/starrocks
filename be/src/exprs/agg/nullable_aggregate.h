@@ -88,11 +88,26 @@ struct NullableAggregateFunctionState
     T _nested_state;
 };
 
+// A null predicate decides from the aggregate state whether the result is NULL. It is either f(state), or
+// f(ctx, state) when the decision needs the function context (e.g. the scale of the argument, the overflow mode).
 template <typename F, typename State>
-concept IsAggNullPred = requires(F f, State arg) {
+concept IsAggNullPred = requires(F f, State arg, FunctionContext* ctx) {
     { f(arg) }
     ->std::convertible_to<bool>;
+}
+|| requires(F f, State arg, FunctionContext* ctx) {
+    { f(ctx, arg) }
+    ->std::convertible_to<bool>;
 };
+
+template <typename F, typename State>
+inline bool call_null_pred(const F& pred, FunctionContext* ctx, const State& state) {
+    if constexpr (std::is_invocable_v<const F&, FunctionContext*, const State&>) {
+        return pred(ctx, state);
+    } else {
+        return pred(state);
+    }
+}
 
 template <typename State>
 struct AggNonNullPred {
@@ -181,7 +196,7 @@ public:
     }
 
     void finalize_to_column(FunctionContext* ctx, ConstAggDataPtr __restrict state, Column* to) const override {
-        if (LIKELY(!this->data(state).is_null && !null_pred(this->data(state).nested_state_with_type()))) {
+        if (LIKELY(!this->data(state).is_null && !call_null_pred(null_pred, ctx, this->data(state).nested_state_with_type()))) {
             if (to->is_nullable()) {
                 auto* nullable_column = down_cast<NullableColumn*>(to);
                 nested_function->finalize_to_column(ctx, this->data(state).nested_state(),
@@ -276,7 +291,7 @@ public:
         // for non-slice type, null column data has been reset to zero in AnalyticNode
         // for slice type, we need to emplace back null data
         if (IsNeverNullFunctionState<NestedState> ||
-            (!this->data(state).is_null && !null_pred(this->data(state).nested_state_with_type()))) {
+            (!this->data(state).is_null && !call_null_pred(null_pred, ctx, this->data(state).nested_state_with_type()))) {
             nested_function->get_values(ctx, this->data(state).nested_state(), nullable_column->mutable_data_column(),
                                         start, end);
             if constexpr (IsUnresizableWindowFunctionState<NestedState>) {

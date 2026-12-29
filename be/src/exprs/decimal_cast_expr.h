@@ -37,8 +37,13 @@ struct DecimalDecimalCast {
         auto data_column = ColumnHelper::cast_to_raw<Type>(column);
         int from_scale = data_column->scale();
 
+        // A result must fit the precision of the target type, not only its integer type. Casting to a narrower
+        // precision therefore cannot reuse the column when overflow is checked.
+        [[maybe_unused]] const ToCppType max_value = get_max_decimal<ToCppType>(to_precision);
+        const bool precision_not_reduced = !check_overflow<overflow_mode> || to_precision >= data_column->precision();
+
         // source type and target type has the same logical type and scale
-        if (to_scale == from_scale && Type == ResultType) {
+        if (to_scale == from_scale && Type == ResultType && precision_not_reduced) {
             auto result = column->clone();
             ColumnHelper::cast_to_raw<Type>(result.get())->set_precision(to_precision);
             return result;
@@ -120,6 +125,18 @@ struct DecimalDecimalCast {
             }
         }
         if constexpr (check_overflow<overflow_mode>) {
+            for (auto i = 0; i < num_rows; ++i) {
+                if (nulls[i] == DATUM_NULL || (result_data[i] <= max_value && result_data[i] >= -max_value)) {
+                    continue;
+                }
+                if constexpr (error_if_overflow<overflow_mode>) {
+                    throw std::overflow_error("The type cast from decimal to decimal overflows");
+                } else {
+                    static_assert(null_if_overflow<overflow_mode>);
+                    has_null = true;
+                    nulls[i] = DATUM_NULL;
+                }
+            }
             ColumnBuilder<ResultType> builder(std::move(result), std::move(null_column), has_null);
             return builder.build(column->is_constant());
         } else {
@@ -163,6 +180,7 @@ struct DecimalNonDecimalCast<overflow_mode, DecimalType, NonDecimalType, Decimal
         }
 
         [[maybe_unused]] const auto scale_factor = get_scale_factor<DecimalCppType>(scale);
+        [[maybe_unused]] const DecimalCppType max_value = get_max_decimal<DecimalCppType>(precision);
 
         for (auto i = 0; i < num_rows; ++i) {
             bool overflow = false;
@@ -223,6 +241,8 @@ struct DecimalNonDecimalCast<overflow_mode, DecimalType, NonDecimalType, Decimal
             }
 
             if constexpr (check_overflow<overflow_mode>) {
+                // The result must fit the precision of the target type, not only its integer type.
+                overflow = overflow || result_data[i] > max_value || result_data[i] < -max_value;
                 if (overflow) {
                     if constexpr (error_if_overflow<overflow_mode>) {
                         throw std::overflow_error("The type cast from other types to decimal overflows");

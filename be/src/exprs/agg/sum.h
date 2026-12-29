@@ -16,6 +16,7 @@
 
 #include "column/type_traits.h"
 #include "exprs/agg/aggregate.h"
+#include "exprs/agg/decimal_sum_overflow.h"
 #include "gutil/casts.h"
 #include "types/logical_type.h"
 
@@ -42,14 +43,39 @@ struct SumAggregateState {
     T sum{};
 };
 
+// CheckOverflow: the decimal SUM of the query engine (decimal_sum). The result must fit the declared precision of the
+// result type, otherwise the result is NULL, or an error with ERROR_IF_OVERFLOW (see DecimalSumOverflow).
+// It is off for the other instantiations, e.g. the sum of the storage layer.
 template <LogicalType LT, typename T = RunTimeCppType<LT>, LogicalType ResultLT = SumResultLT<LT>,
-          typename ResultType = RunTimeCppType<ResultLT>>
+          typename ResultType = RunTimeCppType<ResultLT>, bool CheckOverflow = false>
 class SumAggregateFunction final
-        : public AggregateFunctionBatchHelper<SumAggregateState<ResultType>,
-                                              SumAggregateFunction<LT, T, ResultLT, ResultType>> {
+        : public AggregateFunctionBatchHelper<
+                  SumAggregateState<ResultType>,
+                  SumAggregateFunction<LT, T, ResultLT, ResultType, CheckOverflow>> {
 public:
     using InputColumnType = RunTimeColumnType<LT>;
     using ResultColumnType = RunTimeColumnType<ResultLT>;
+    using Overflow = DecimalSumOverflow<ResultType>;
+
+    // this->data(state).sum += v
+    template <typename V>
+    void add_to_state(FunctionContext* ctx, AggDataPtr __restrict state, const V& v) const {
+        if constexpr (CheckOverflow) {
+            Overflow::add(ctx, this->data(state).sum, static_cast<ResultType>(v));
+        } else {
+            this->data(state).sum += v;
+        }
+    }
+
+    // this->data(state).sum -= v
+    template <typename V>
+    void sub_from_state(FunctionContext* ctx, AggDataPtr __restrict state, const V& v) const {
+        if constexpr (CheckOverflow) {
+            Overflow::sub(ctx, this->data(state).sum, static_cast<ResultType>(v));
+        } else {
+            this->data(state).sum -= v;
+        }
+    }
 
     void reset(FunctionContext* ctx, const Columns& args, AggDataPtr state) const override {
         this->data(state).sum = {};
@@ -59,7 +85,7 @@ public:
                 size_t row_num) const override {
         DCHECK(columns[0]->is_numeric() || columns[0]->is_decimal());
         const auto& column = down_cast<const InputColumnType&>(*columns[0]);
-        this->data(state).sum += column.get_data()[row_num];
+        add_to_state(ctx, state, column.get_data()[row_num]);
     }
 
     AggStateTableKind agg_state_table_kind(bool is_append_only) const override { return AggStateTableKind::RESULT; }
@@ -68,7 +94,7 @@ public:
                  size_t row_num) const override {
         DCHECK(columns[0]->is_numeric() || columns[0]->is_decimal());
         const auto& column = down_cast<const InputColumnType&>(*columns[0]);
-        this->data(state).sum -= column.get_data()[row_num];
+        sub_from_state(ctx, state, column.get_data()[row_num]);
     }
 
     void update_batch_single_state(FunctionContext* ctx, size_t chunk_size, const Column** columns,
@@ -76,7 +102,7 @@ public:
         const auto* column = down_cast<const InputColumnType*>(columns[0]);
         const auto* data = column->get_data().data();
         for (size_t i = 0; i < chunk_size; ++i) {
-            this->data(state).sum += data[i];
+            add_to_state(ctx, state, data[i]);
         }
     }
 
@@ -86,7 +112,7 @@ public:
         const auto* column = down_cast<const InputColumnType*>(columns[0]);
         const auto* data = column->get_data().data();
         for (size_t i = frame_start; i < frame_end; ++i) {
-            this->data(state).sum += data[i];
+            add_to_state(ctx, state, data[i]);
         }
     }
 
@@ -100,6 +126,35 @@ public:
 
         const int64_t previous_frame_first_position = current_row_position - 1 + rows_start_offset;
         const int64_t current_frame_last_position = current_row_position + rows_end_offset;
+        if constexpr (CheckOverflow) {
+            // An overflowed state cannot be corrected by subtracting the element that leaves the frame, and the
+            // element that made the sum overflow may have left the frame already. Compute the frame from scratch.
+            // This is done only while the sum is overflowed or when this step overflows it.
+            const bool overflowed = Overflow::is_sentinel(this->data(state).sum);
+            if (!overflowed) {
+                // Stay on the incremental path, and recompute only if it overflows.
+                auto saved = this->data(state).sum;
+                if (!ignore_subtraction && previous_frame_first_position >= partition_start &&
+                    previous_frame_first_position < partition_end) {
+                    Overflow::sub(nullptr, this->data(state).sum, static_cast<ResultType>(data[previous_frame_first_position]));
+                }
+                if (!ignore_addition && current_frame_last_position >= partition_start &&
+                    current_frame_last_position < partition_end) {
+                    Overflow::add(nullptr, this->data(state).sum, static_cast<ResultType>(data[current_frame_last_position]));
+                }
+                if (!Overflow::is_sentinel(this->data(state).sum)) {
+                    return;
+                }
+                this->data(state).sum = saved;
+            }
+            const int64_t frame_first = std::max<int64_t>(partition_start, current_row_position + rows_start_offset);
+            const int64_t frame_last = std::min<int64_t>(partition_end - 1, current_frame_last_position);
+            this->data(state).sum = {};
+            for (int64_t i = frame_first; i <= frame_last; ++i) {
+                Overflow::add(ctx, this->data(state).sum, static_cast<ResultType>(data[i]));
+            }
+            return;
+        }
         if (!ignore_subtraction && previous_frame_first_position >= partition_start &&
             previous_frame_first_position < partition_end) {
             this->data(state).sum -= data[previous_frame_first_position];
@@ -113,13 +168,20 @@ public:
     void merge(FunctionContext* ctx, const Column* column, AggDataPtr __restrict state, size_t row_num) const override {
         DCHECK(column->is_numeric() || column->is_decimal());
         const auto* input_column = down_cast<const ResultColumnType*>(column);
-        this->data(state).sum += input_column->get_data()[row_num];
+        if constexpr (CheckOverflow) {
+            Overflow::merge(ctx, this->data(state).sum, input_column->get_data()[row_num]);
+        } else {
+            this->data(state).sum += input_column->get_data()[row_num];
+        }
     }
 
     void get_values(FunctionContext* ctx, ConstAggDataPtr __restrict state, Column* dst, size_t start,
                     size_t end) const override {
         DCHECK_GT(end, start);
         ResultType result = this->data(state).sum;
+        if constexpr (CheckOverflow) {
+            Overflow::report_result(ctx, result);
+        }
         auto* column = down_cast<ResultColumnType*>(dst);
         for (size_t i = start; i < end; ++i) {
             column->get_data()[i] = result;
@@ -144,6 +206,9 @@ public:
     void finalize_to_column([[maybe_unused]] FunctionContext* ctx, ConstAggDataPtr __restrict state,
                             Column* to) const override {
         DCHECK(to->is_numeric() || to->is_decimal());
+        if constexpr (CheckOverflow) {
+            Overflow::report_result(ctx, this->data(state).sum);
+        }
         down_cast<ResultColumnType*>(to)->append(this->data(state).sum);
     }
 
@@ -164,6 +229,9 @@ public:
         ResultType values[chunk_size];
         size_t selected_lengh = 0;
         for (size_t i = 0; i < chunk_size; i++) {
+            if constexpr (CheckOverflow) {
+                Overflow::report_result(ctx, this->data(agg_states[i] + state_offset).sum);
+            }
             values[selected_lengh] = this->data(agg_states[i] + state_offset).sum;
             selected_lengh += !selection[i];
         }
@@ -177,5 +245,6 @@ public:
 
 template <LogicalType LT, typename = DecimalLTGuard<LT>>
 using DecimalSumAggregateFunction =
-        SumAggregateFunction<LT, RunTimeCppType<LT>, lt_is_decimal256<LT> ? TYPE_DECIMAL256 : TYPE_DECIMAL128>;
+        SumAggregateFunction<LT, RunTimeCppType<LT>, lt_is_decimal256<LT> ? TYPE_DECIMAL256 : TYPE_DECIMAL128,
+                             RunTimeCppType<lt_is_decimal256<LT> ? TYPE_DECIMAL256 : TYPE_DECIMAL128>, true>;
 } // namespace starrocks

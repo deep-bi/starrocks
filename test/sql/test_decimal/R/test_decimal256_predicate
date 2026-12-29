@@ -1709,11 +1709,11 @@ SELECT SUM(big_decimal) as sum_big_decimal FROM decimal_test;
 -- !result
 SELECT SUM(huge_decimal) as sum_huge_decimal FROM decimal_test;
 -- result:
-293827160049382716004938271600493827160049382716004938269.04938271060493827104
+None
 -- !result
 SELECT SUM(max_decimal) as sum_max_decimal FROM decimal_test;
 -- result:
-29382716004938271600493827160049382716004938271600493827160049382716004938267
+None
 -- !result
 SELECT AVG(big_decimal) as avg_big_decimal FROM decimal_test;
 -- result:
@@ -1725,7 +1725,7 @@ SELECT AVG(huge_decimal) as avg_huge_decimal FROM decimal_test;
 -- !result
 SELECT AVG(max_decimal) as avg_max_decimal FROM decimal_test;
 -- result:
-536453280934051631338429199544558224556987133586310080505809053507348.141066
+None
 -- !result
 SELECT
     MIN(big_decimal) as min_big_decimal, MAX(big_decimal) as max_big_decimal,

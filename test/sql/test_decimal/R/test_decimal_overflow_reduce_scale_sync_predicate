@@ -35,6 +35,9 @@ True
 SELECT k,SUM(n) FROM t WHERE a/b > 10 GROUP BY k ORDER BY k;
 -- result:
 0	100
+1	7
+2	9
+3	3
 4	40
 5	50
 -- !result
@@ -47,6 +50,9 @@ SET enable_sync_materialized_view_rewrite = false;
 SELECT k,SUM(n) FROM t WHERE a/b > 10 GROUP BY k ORDER BY k;
 -- result:
 0	100
+1	7
+2	9
+3	3
 4	40
 5	50
 -- !result
