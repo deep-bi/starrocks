@@ -13,6 +13,9 @@
 // limitations under the License.
 package com.starrocks.common.util;
 
+import com.google.common.base.Strings;
+import com.starrocks.common.Config;
+
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,7 +30,9 @@ import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -79,6 +84,24 @@ public final class TlsUtils {
             if (privatePassword != null) {
                 Arrays.fill(privatePassword, '\0');
             }
+        }
+    }
+
+    /**
+     * These settings load a TLS provider or select one for the stores, which would move TLS outside BCFIPS.
+     * Every store is read by BCFIPS here, so refuse them at startup instead of ignoring them.
+     */
+    public static void checkProviderConfig() {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("ssl_keystore_provider", Config.ssl_keystore_provider);
+        settings.put("ssl_truststore_provider", Config.ssl_truststore_provider);
+        settings.put("ssl_security_provider_class", Config.ssl_security_provider_class);
+        settings.put("ssl_security_provider_name", Config.ssl_security_provider_name);
+        settings.put("ssl_security_provider_path", Config.ssl_security_provider_path);
+        settings.values().removeIf(Strings::isNullOrEmpty);
+        if (!settings.isEmpty()) {
+            throw new IllegalArgumentException("This FIPS build always uses the BCFIPS and BCJSSE providers. Remove "
+                    + String.join(", ", settings.keySet()) + " from fe.conf");
         }
     }
 

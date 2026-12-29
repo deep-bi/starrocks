@@ -4089,7 +4089,7 @@ public class Config extends ConfigBase {
     public static String ssl_keystore_type = "BCFKS";
 
     /**
-     * the keystore security provider
+     * the keystore security provider. Not supported in this FIPS build: the FE refuses to start when it is set
      */
     @ConfField
     public static String ssl_keystore_provider = "";
@@ -4116,7 +4116,7 @@ public class Config extends ConfigBase {
     public static String ssl_truststore_type = "JKS";
 
     /**
-     * the truststore security provider
+     * the truststore security provider. Not supported in this FIPS build: the FE refuses to start when it is set
      */
     @ConfField
     public static String ssl_truststore_provider = "";
@@ -4128,19 +4128,22 @@ public class Config extends ConfigBase {
     public static String ssl_truststore_password = "";
 
     /**
-     * the security provider class for SSL keystore and truststore
+     * the security provider class for SSL keystore and truststore. Not supported in this FIPS build: the FE refuses
+     * to start when it is set
      */
     @ConfField
     public static String ssl_security_provider_class = "";
 
     /**
-     * the security provider name for SSL keystore and truststore
+     * the security provider name for SSL keystore and truststore. Not supported in this FIPS build: the FE refuses
+     * to start when it is set
      */
     @ConfField
     public static String ssl_security_provider_name = "";
 
     /**
-     * the security provider jar path for SSL keystore and truststore
+     * the security provider jar path for SSL keystore and truststore. Not supported in this FIPS build: the FE
+     * refuses to start when it is set
      */
     @ConfField
     public static String ssl_security_provider_path = "";

@@ -84,7 +84,7 @@ public class FrontendHttpsTest extends StarRocksHttpTestCase {
         Config.ssl_keystore_location = tls.getKeyStoreFile().getAbsolutePath();
         Config.ssl_keystore_password = TlsTestMaterial.PASSWORD;
         Config.ssl_key_password = TlsTestMaterial.PASSWORD;
-        Config.ssl_keystore_type = "PKCS12";
+        Config.ssl_keystore_type = "BCFKS";
         resetServerTlsContext();
 
         httpsServer = new HttpServer(0, true);

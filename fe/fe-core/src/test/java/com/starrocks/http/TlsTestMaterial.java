@@ -14,6 +14,7 @@
 
 package com.starrocks.http;
 
+import com.starrocks.common.util.CryptoUtils;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
@@ -45,10 +46,10 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 /**
- * A self-signed server certificate with its key in a PKCS12 file, for tests that need a real TLS listener.
+ * A self-signed server certificate with its key in a BCFKS file, for tests that need a real TLS listener.
  */
 public final class TlsTestMaterial {
-    public static final String PASSWORD = "changeit";
+    public static final String PASSWORD = "changeit-changeit";
 
     private final File keyStoreFile;
     private final X509Certificate certificate;
@@ -81,10 +82,10 @@ public final class TlsTestMaterial {
         X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
                 .generateCertificate(new ByteArrayInputStream(builder.build(signer).getEncoded()));
 
-        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+        KeyStore keyStore = KeyStore.getInstance("BCFKS", CryptoUtils.fipsProvider());
         keyStore.load(null, null);
         keyStore.setKeyEntry("fe", keyPair.getPrivate(), PASSWORD.toCharArray(), new Certificate[] {certificate});
-        File file = File.createTempFile("fe-https-test", ".p12");
+        File file = File.createTempFile("fe-https-test", ".bcfks");
         file.deleteOnExit();
         try (OutputStream out = new FileOutputStream(file)) {
             keyStore.store(out, PASSWORD.toCharArray());
