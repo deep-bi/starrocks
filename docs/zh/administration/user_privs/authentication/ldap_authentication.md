@@ -27,7 +27,7 @@ authentication_ldap_simple_ssl_conn_allow_insecure =
 authentication_ldap_simple_ssl_conn_trust_store_path = 
 # 信任库类型：`BCFKS`、`JKS` 或 `PEM`。配置信任库路径时必填。信任库只能包含证书。
 authentication_ldap_simple_ssl_conn_trust_store_type = 
-# 访问本地存储的 LDAP 服务器的 SSL CA 证书所用的密码。pem 格式证书不需要密码，只有 jsk 格式证书需要。
+# 访问本地存储的 LDAP 服务器的 SSL CA 证书所用的密码。BCFKS 和 JKS 格式的信任库需要密码，PEM 文件不需要。
 authentication_ldap_simple_ssl_conn_trust_store_pwd = 
 ```
 

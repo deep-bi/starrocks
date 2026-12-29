@@ -168,7 +168,7 @@ AD 条目的 RDN 是显示名（`CN=Dana Scully,OU=People,DC=company,DC=com`）�
 ##### authentication_ldap_simple_ssl_conn_trust_store_pwd
 
 - 必需：否
-- 描述：访问本地存储的 LDAP 服务器的 SSL CA 证书所用的密码。pem 格式证书不需要密码，只有 jsk 格式证书需要。
+- 描述：访问本地存储的 LDAP 服务器的 SSL CA 证书所用的密码。BCFKS 和 JKS 格式的信任库需要密码，PEM 文件不需要。
 
 ##### group_provider
 

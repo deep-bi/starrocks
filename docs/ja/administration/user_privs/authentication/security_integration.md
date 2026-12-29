@@ -168,7 +168,7 @@ AD のエントリーの RDN は表示名（`CN=Dana Scully,OU=People,DC=company
 ##### authentication_ldap_simple_ssl_conn_trust_store_pwd
 
 - 必須: いいえ
-- 説明: LDAP サーバーのローカルに保存された SSL CA 証明書にアクセスするために使用されるパスワード。pem 形式の証明書にはパスワードは必要ありません。パスワードが必要なのは jsk 形式の証明書だけです。
+- 説明: LDAP サーバーのローカルに保存された SSL CA 証明書にアクセスするために使用されるパスワード。BCFKS および JKS のトラストストアにはパスワードが必要です。PEM ファイルには必要ありません。
 
 ##### group_provider
 

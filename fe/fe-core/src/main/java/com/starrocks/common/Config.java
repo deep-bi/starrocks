@@ -2401,7 +2401,7 @@ public class Config extends ConfigBase {
     @ConfField(mutable = true, comment = "false to enable ssl connection")
     public static boolean authentication_ldap_simple_ssl_conn_allow_insecure = true;
 
-    @ConfField(mutable = true, comment = "ldap ssl trust store file path, supports perm and jks formats")
+    @ConfField(mutable = true, comment = "ldap ssl trust store file path, supports BCFKS, JKS and PEM formats")
     public static String authentication_ldap_simple_ssl_conn_trust_store_path = "";
 
     @ConfField(mutable = true, comment = "LDAP trust store type, FIPS requires explicit BCFKS, JKS or PEM")

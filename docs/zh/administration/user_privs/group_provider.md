@@ -121,7 +121,7 @@ ldap_cache_arg ::=
 
 ##### `ldap_ssl_conn_trust_store_pwd`
 
-可选。访问本地存储的 LDAP 服务器的 SSL CA 证书所用的密码。pem 格式证书不需要密码，只有 jsk 格式证书需要。
+可选。访问本地存储的 LDAP 服务器的 SSL CA 证书所用的密码。BCFKS 和 JKS 格式的信任库需要密码，PEM 文件不需要。
 
 #### `ldap_search_group_arg` 参数组
 

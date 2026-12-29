@@ -122,7 +122,7 @@ Required when a trust store path is set. The trust store type: `BCFKS`, `JKS` or
 
 ##### `ldap_ssl_conn_trust_store_pwd`
 
-Optional. The password used to access the locally stored SSL CA certificate of the LDAP server. pem-formatted certificates do not require a password. Only jsk-formatted certificates do.
+Optional. The password used to access the locally stored SSL CA certificate of the LDAP server. BCFKS and JKS trust stores require a password. PEM files do not.
 
 #### `ldap_search_group_arg` parameter group
 

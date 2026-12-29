@@ -168,7 +168,7 @@ For more details, see the DN matching mechanism in [Authenticate User Groups](..
 ##### ldap_ssl_conn_trust_store_pwd
 
 - Required: No
-- Description: The password used to access the locally stored SSL CA certificate of the LDAP server. pem-formatted certificates do not require a password. Only jsk-formatted certificates do.
+- Description: The password used to access the locally stored SSL CA certificate of the LDAP server. BCFKS and JKS trust stores require a password. PEM files do not.
 
 ##### group_provider
 

@@ -74,7 +74,7 @@ keytool -genkeypair -alias starrocks \
 - `-storepass`：keystore 文件的访问密码，对应 **fe.conf** 中的 `ssl_keystore_password`。
 - `-storetype`：keystore 类型。FE 仅支持 `BCFKS`，`keytool` 需通过 FE 自带的 Bouncy Castle FIPS provider 生成该格式。
 
-两个密码均不得少于 14 个字符，RSA 密钥不得少于 2048 位。
+RSA 密钥不得少于 2048 位。FIPS 模块策略还要求 keystore 密码和密钥密码不少于 14 个字符，FE 不会检查密码长度。
 
 ### 客户端开启 SSL 认证
 

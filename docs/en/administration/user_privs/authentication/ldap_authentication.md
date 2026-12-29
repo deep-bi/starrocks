@@ -27,7 +27,7 @@ authentication_ldap_simple_ssl_conn_allow_insecure =
 authentication_ldap_simple_ssl_conn_trust_store_path = 
 # The trust store type: `BCFKS`, `JKS` or `PEM`. Required when a trust store path is set. The trust store must hold certificates only.
 authentication_ldap_simple_ssl_conn_trust_store_type = 
-# The password used to access the locally stored SSL CA certificate of the LDAP server. pem-formatted certificates do not require a password. Only jsk-formatted certificates do.
+# The password used to access the locally stored SSL CA certificate of the LDAP server. BCFKS and JKS trust stores require a password. PEM files do not.
 authentication_ldap_simple_ssl_conn_trust_store_pwd = 
 ```
 

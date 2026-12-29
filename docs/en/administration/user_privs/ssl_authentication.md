@@ -75,7 +75,7 @@ Parameters:
 - `-keystore`: The storage path of the keystore file, corresponding to `ssl_keystore_location` in  **fe.conf**.
 - `-storetype`: The keystore type. The FE accepts only `BCFKS`, which `keytool` writes through the Bouncy Castle FIPS provider shipped with the FE.
 
-Both passwords must be at least 14 characters long, and RSA keys at least 2048 bits.
+RSA keys must be at least 2048 bits. The FIPS module policy also calls for store and key passwords of at least 14 characters. The FE does not check their length.
 
 ### Enable SSL on client
 

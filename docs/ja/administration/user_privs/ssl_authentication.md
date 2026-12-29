@@ -74,7 +74,7 @@ keytool -genkeypair -alias starrocks \
 - `-keystore`：**fe.conf** の `ssl_keystore_location` に対応するキーストアファイルの保存パス。
 - `-storetype`：キーストアタイプ。FE が受け付けるのは `BCFKS` のみです。`keytool` は FE に同梱の Bouncy Castle FIPS provider を使用してこの形式を書き込みます。
 
-どちらのパスワードも 14 文字以上、RSA 鍵は 2048 ビット以上である必要があります。
+RSA 鍵は 2048 ビット以上である必要があります。FIPS モジュールのポリシーでは、キーストアと鍵のパスワードも 14 文字以上にすることが求められています。FE はパスワードの長さを確認しません。
 
 ### クライアントで SSL を有効にする
 
