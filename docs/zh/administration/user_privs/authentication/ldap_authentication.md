@@ -23,8 +23,10 @@ authentication_ldap_simple_server_host =
 authentication_ldap_simple_server_port =
 # 是否允许使用非加密方式连接到 LDAP 服务器。默认值：`true`。将此值设置为 `false` 表示访问 LDAP 需要使用 SSL 加密。
 authentication_ldap_simple_ssl_conn_allow_insecure = 
-# 存储 LDAP 服务器的 SSL CA 证书的本地路径。支持 pem 和 jks 格式。如果证书是由受信机构颁发的，则无需配置。
+# 存储 LDAP 服务器的 SSL CA 证书的本地路径。支持 BCFKS、JKS 和 PEM 格式。如果证书是由受信机构颁发的，则无需配置。
 authentication_ldap_simple_ssl_conn_trust_store_path = 
+# 信任库类型：`BCFKS`、`JKS` 或 `PEM`。配置信任库路径时必填。信任库只能包含证书。
+authentication_ldap_simple_ssl_conn_trust_store_type = 
 # 访问本地存储的 LDAP 服务器的 SSL CA 证书所用的密码。pem 格式证书不需要密码，只有 jsk 格式证书需要。
 authentication_ldap_simple_ssl_conn_trust_store_pwd = 
 ```

@@ -59,9 +59,12 @@ ssl_truststore_password = // トラストストアファイルのパスワード
 ```Bash
 keytool -genkeypair -alias starrocks \
     -keypass <ssl_key_password> \
-    -keyalg RSA -keysize 1024 -validity 365 \
+    -keyalg RSA -keysize 2048 -validity 365 \
     -keystore <ssl_keystore_location> \
-    -storepass <ssl_keystore_password>
+    -storetype BCFKS \
+    -storepass <ssl_keystore_password> \
+    -providerclass org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider \
+    -providerpath $STARROCKS_HOME/lib/bc-fips-2.1.1.jar
 ```
 
 パラメータ：
@@ -69,6 +72,9 @@ keytool -genkeypair -alias starrocks \
 - `-keypass`：鍵のパスワード。**fe.conf** の `ssl_key_password` に対応します。
 - `-storepass`：キーストアファイルのパスワード。**fe.conf** の `ssl_keystore_password` に対応します。
 - `-keystore`：**fe.conf** の `ssl_keystore_location` に対応するキーストアファイルの保存パス。
+- `-storetype`：キーストアタイプ。FE が受け付けるのは `BCFKS` のみです。`keytool` は FE に同梱の Bouncy Castle FIPS provider を使用してこの形式を書き込みます。
+
+どちらのパスワードも 14 文字以上、RSA 鍵は 2048 ビット以上である必要があります。
 
 ### クライアントで SSL を有効にする
 

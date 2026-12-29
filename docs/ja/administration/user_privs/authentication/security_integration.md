@@ -47,6 +47,7 @@ PROPERTIES (
     "authentication_ldap_simple_bind_dn_pattern" = "",
     "authentication_ldap_simple_ssl_conn_allow_insecure" = "{true | false}",
     "authentication_ldap_simple_ssl_conn_trust_store_path" = "",
+    "authentication_ldap_simple_ssl_conn_trust_store_type" = "",
     "authentication_ldap_simple_ssl_conn_trust_store_pwd" = "",
     "comment" = ""
 )
@@ -157,7 +158,12 @@ AD のエントリーの RDN は表示名（`CN=Dana Scully,OU=People,DC=company
 ##### authentication_ldap_simple_ssl_conn_trust_store_path
 
 - 必須: いいえ
-- 説明: LDAP サーバーの SSL CA 証明書を格納するローカルパス。pem および jks 形式をサポートします。証明書が信頼できる組織によって発行されている場合は、この項目を設定する必要はありません。
+- 説明: LDAP サーバーの SSL CA 証明書を格納するローカルパス。BCFKS、JKS、PEM 形式をサポートします。証明書が信頼できる組織によって発行されている場合は、この項目を設定する必要はありません。
+
+##### authentication_ldap_simple_ssl_conn_trust_store_type
+
+- 必須: `authentication_ldap_simple_ssl_conn_trust_store_path` を設定する場合は必須
+- 説明: トラストストアのタイプ：`BCFKS`、`JKS`、`PEM` のいずれか。タイプは自動検出されません。トラストストアには証明書のみを含める必要があります。
 
 ##### authentication_ldap_simple_ssl_conn_trust_store_pwd
 
@@ -279,6 +285,7 @@ SHOW CREATE SECURITY INTEGRATION LDAP1；
       "authentication_ldap_simple_bind_root_pwd" = "",
       "authentication_ldap_simple_ssl_conn_allow_insecure" = "{true | false}",
       "authentication_ldap_simple_ssl_conn_trust_store_path" = "",
+      "authentication_ldap_simple_ssl_conn_trust_store_type" = "",
       "authentication_ldap_simple_ssl_conn_trust_store_pwd" = "",
       "comment" = ""
 )|

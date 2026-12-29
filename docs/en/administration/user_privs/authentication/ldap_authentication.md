@@ -23,8 +23,10 @@ authentication_ldap_simple_server_host =
 authentication_ldap_simple_server_port =
 # Whether to allow non-encrypted connections to the LDAP server. Default value: `true`. Setting this value to `false` indicates that SSL encryption is required to access LDAP.
 authentication_ldap_simple_ssl_conn_allow_insecure = 
-# Local path to store the SSL CA certificate of the LDAP server. Supports pem and jks formats. You do not need to set this item if the certificate is issued by a trusted organization.
+# Local path to store the SSL CA certificate of the LDAP server. Supports BCFKS, JKS and PEM formats. You do not need to set this item if the certificate is issued by a trusted organization.
 authentication_ldap_simple_ssl_conn_trust_store_path = 
+# The trust store type: `BCFKS`, `JKS` or `PEM`. Required when a trust store path is set. The trust store must hold certificates only.
+authentication_ldap_simple_ssl_conn_trust_store_type = 
 # The password used to access the locally stored SSL CA certificate of the LDAP server. pem-formatted certificates do not require a password. Only jsk-formatted certificates do.
 authentication_ldap_simple_ssl_conn_trust_store_pwd = 
 ```

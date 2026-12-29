@@ -59,16 +59,22 @@ ssl_truststore_password = // truststore 文件的密码
 ```Bash
 keytool -genkeypair -alias starrocks \
     -keypass <ssl_key_password> \
-    -keyalg RSA -keysize 1024 -validity 365 \
+    -keyalg RSA -keysize 2048 -validity 365 \
     -keystore <ssl_keystore_location> \
-    -storepass <ssl_keystore_password>
+    -storetype BCFKS \
+    -storepass <ssl_keystore_password> \
+    -providerclass org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider \
+    -providerpath $STARROCKS_HOME/lib/bc-fips-2.1.1.jar
 ```
 
 参数说明：
 
 - `-keypass`：密钥密码，对应 **fe.conf** 中的 `ssl_key_password`。
-- `-keystore`：指定 keystore 文件的存储路径，对应 **fe.conf** 中的 `ssl_keystore_location`。示例：`/path/to/starrocks.jks`。
+- `-keystore`：指定 keystore 文件的存储路径，对应 **fe.conf** 中的 `ssl_keystore_location`。示例：`/path/to/starrocks.bcfks`。
 - `-storepass`：keystore 文件的访问密码，对应 **fe.conf** 中的 `ssl_keystore_password`。
+- `-storetype`：keystore 类型。FE 仅支持 `BCFKS`，`keytool` 需通过 FE 自带的 Bouncy Castle FIPS provider 生成该格式。
+
+两个密码均不得少于 14 个字符，RSA 密钥不得少于 2048 位。
 
 ### 客户端开启 SSL 认证
 

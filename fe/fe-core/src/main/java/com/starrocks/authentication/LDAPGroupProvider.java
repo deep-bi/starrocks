@@ -128,6 +128,7 @@ public class LDAPGroupProvider extends GroupProvider {
             LDAP_PROP_BASE_DN_KEY,
             LDAP_SSL_CONN_ALLOW_INSECURE,
             LDAP_SSL_CONN_TRUST_STORE_PATH,
+            LDAP_SSL_CONN_TRUST_STORE_TYPE,
             LDAP_SSL_CONN_TRUST_STORE_PWD,
             LDAP_PROP_CONN_TIMEOUT_MS_KEY,
             LDAP_PROP_CONN_READ_TIMEOUT_MS_KEY,

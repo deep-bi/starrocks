@@ -56,6 +56,7 @@ ldap_info ::=
     ["ldap_conn_read_timeout" = ""]
     ["ldap_ssl_conn_allow_insecure" = ""]
     ["ldap_ssl_conn_trust_store_path" = ""]
+    ["ldap_ssl_conn_trust_store_type" = ""]
     ["ldap_ssl_conn_trust_store_pwd" = ""]
 
 ldap_search_group_arg ::= 
@@ -113,7 +114,11 @@ Optional. Whether to allow non-encrypted connections to the LDAP server. Default
 
 ##### `ldap_ssl_conn_trust_store_path`
 
-Optional. Local path to store the SSL CA certificate of the LDAP server. Supports pem and jks formats. You do not need to set this item if the certificate is issued by a trusted organization.
+Optional. Local path to store the SSL CA certificate of the LDAP server. Supports BCFKS, JKS and PEM formats. You do not need to set this item if the certificate is issued by a trusted organization.
+
+##### `ldap_ssl_conn_trust_store_type`
+
+Required when a trust store path is set. The trust store type: `BCFKS`, `JKS` or `PEM`. The type is not detected, and the trust store must hold certificates only.
 
 ##### `ldap_ssl_conn_trust_store_pwd`
 
@@ -316,7 +321,8 @@ ALTER GROUP PROVIDER ldap_group_provider SET ("ldap_cache_refresh_interval" = "1
 -- Update multiple properties at once
 ALTER GROUP PROVIDER ldap_group_provider SET (
     "ldap_conn_url" = "ldaps://new-host:636",
-    "ldap_ssl_conn_trust_store_path" = "/etc/ssl/new-truststore.jks"
+    "ldap_ssl_conn_trust_store_path" = "/etc/ssl/new-truststore.jks",
+    "ldap_ssl_conn_trust_store_type" = "JKS"
 );
 ```
 

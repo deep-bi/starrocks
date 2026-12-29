@@ -47,6 +47,7 @@ PROPERTIES (
     "authentication_ldap_simple_bind_dn_pattern" = "",
     "authentication_ldap_simple_ssl_conn_allow_insecure" = "{true | false}",
     "authentication_ldap_simple_ssl_conn_trust_store_path" = "",
+    "authentication_ldap_simple_ssl_conn_trust_store_type" = "",
     "authentication_ldap_simple_ssl_conn_trust_store_pwd" = "",
     "comment" = ""
 )
@@ -157,7 +158,12 @@ AD 条目的 RDN 是显示名（`CN=Dana Scully,OU=People,DC=company,DC=com`）�
 ##### authentication_ldap_simple_ssl_conn_trust_store_path
 
 - 必需：否
-- 描述：存储 LDAP 服务器的 SSL CA 证书的本地路径。支持 pem 和 jks 格式。如果证书是由受信机构颁发的，则无需配置。
+- 描述：存储 LDAP 服务器的 SSL CA 证书的本地路径。支持 BCFKS、JKS 和 PEM 格式。如果证书是由受信机构颁发的，则无需配置。
+
+##### authentication_ldap_simple_ssl_conn_trust_store_type
+
+- 必需：配置 `authentication_ldap_simple_ssl_conn_trust_store_path` 时必填
+- 描述：信任库类型：`BCFKS`、`JKS` 或 `PEM`。系统不会自动识别类型，且信任库只能包含证书。
 
 ##### authentication_ldap_simple_ssl_conn_trust_store_pwd
 
@@ -279,6 +285,7 @@ SHOW CREATE SECURITY INTEGRATION LDAP1；
       "authentication_ldap_simple_bind_root_pwd" = "",
       "authentication_ldap_simple_ssl_conn_allow_insecure" = "{true | false}",
       "authentication_ldap_simple_ssl_conn_trust_store_path" = "",
+      "authentication_ldap_simple_ssl_conn_trust_store_type" = "",
       "authentication_ldap_simple_ssl_conn_trust_store_pwd" = "",
       "comment" = ""
 )|

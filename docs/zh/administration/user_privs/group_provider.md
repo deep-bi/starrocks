@@ -56,6 +56,7 @@ ldap_info ::=
     ["ldap_conn_read_timeout" = ""]
     ["ldap_ssl_conn_allow_insecure" = ""]
     ["ldap_ssl_conn_trust_store_path" = ""]
+    ["ldap_ssl_conn_trust_store_type" = ""]
     ["ldap_ssl_conn_trust_store_pwd" = ""]
 
 ldap_search_group_arg ::= 
@@ -112,7 +113,11 @@ ldap_cache_arg ::=
 
 ##### `ldap_ssl_conn_trust_store_path`
 
-可选。存储 LDAP 服务器的 SSL CA 证书的本地路径。支持 pem 和 jks 格式。如果证书是由受信机构颁发的，则无需配置。
+可选。存储 LDAP 服务器的 SSL CA 证书的本地路径。支持 BCFKS、JKS 和 PEM 格式。如果证书是由受信机构颁发的，则无需配置。
+
+##### `ldap_ssl_conn_trust_store_type`
+
+配置信任库路径时必填。信任库类型：`BCFKS`、`JKS` 或 `PEM`。系统不会自动识别类型，且信任库只能包含证书。
 
 ##### `ldap_ssl_conn_trust_store_pwd`
 
@@ -311,7 +316,8 @@ ALTER GROUP PROVIDER ldap_group_provider SET ("ldap_cache_refresh_interval" = "1
 -- 一次修改多个属性
 ALTER GROUP PROVIDER ldap_group_provider SET (
     "ldap_conn_url" = "ldaps://new-host:636",
-    "ldap_ssl_conn_trust_store_path" = "/etc/ssl/new-truststore.jks"
+    "ldap_ssl_conn_trust_store_path" = "/etc/ssl/new-truststore.jks",
+    "ldap_ssl_conn_trust_store_type" = "JKS"
 );
 ```
 

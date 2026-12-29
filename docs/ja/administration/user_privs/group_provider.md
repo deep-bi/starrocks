@@ -56,6 +56,7 @@ ldap_info ::=
     ["ldap_conn_read_timeout" = ""]
     ["ldap_ssl_conn_allow_insecure" = ""]
     ["ldap_ssl_conn_trust_store_path" = ""]
+    ["ldap_ssl_conn_trust_store_type" = ""]
     ["ldap_ssl_conn_trust_store_pwd" = ""]
 
 ldap_search_group_arg ::= 
@@ -112,7 +113,11 @@ LDAP サービスの管理者パスワード。
 
 ##### `ldap_ssl_conn_trust_store_path`
 
-オプション。LDAP サーバーの SSL CA 証明書を格納するローカルパス。pem および jks 形式をサポートします。証明書が信頼できる組織によって発行されている場合は、この項目を設定する必要はありません。
+オプション。LDAP サーバーの SSL CA 証明書を格納するローカルパス。BCFKS、JKS、PEM 形式をサポートします。証明書が信頼できる組織によって発行されている場合は、この項目を設定する必要はありません。
+
+##### `ldap_ssl_conn_trust_store_type`
+
+トラストストアのパスを設定する場合は必須。トラストストアのタイプ：`BCFKS`、`JKS`、`PEM` のいずれか。タイプは自動検出されません。トラストストアには証明書のみを含める必要があります。
 
 ##### `ldap_ssl_conn_trust_store_pwd`
 
@@ -311,7 +316,8 @@ ALTER GROUP PROVIDER ldap_group_provider SET ("ldap_cache_refresh_interval" = "1
 -- 複数のプロパティを一度に更新する
 ALTER GROUP PROVIDER ldap_group_provider SET (
     "ldap_conn_url" = "ldaps://new-host:636",
-    "ldap_ssl_conn_trust_store_path" = "/etc/ssl/new-truststore.jks"
+    "ldap_ssl_conn_trust_store_path" = "/etc/ssl/new-truststore.jks",
+    "ldap_ssl_conn_trust_store_type" = "JKS"
 );
 ```
 

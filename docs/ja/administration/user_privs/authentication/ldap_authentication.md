@@ -23,8 +23,10 @@ authentication_ldap_simple_server_host =
 authentication_ldap_simple_server_port =
 # LDAP サーバへの暗号化されていない接続を許可するかどうか。デフォルト値: `true`. この値を `false` に設定すると、LDAP へのアクセスに SSL 暗号化が必要であることを示します。
 authentication_ldap_simple_ssl_conn_allow_insecure = 
-# LDAP サーバーの SSL CA 証明書を格納するローカルパス。pem および jks 形式をサポートします。証明書が信頼できる組織によって発行されている場合は、この項目を設定する必要はありません。
+# LDAP サーバーの SSL CA 証明書を格納するローカルパス。BCFKS、JKS、PEM 形式をサポートします。証明書が信頼できる組織によって発行されている場合は、この項目を設定する必要はありません。
 authentication_ldap_simple_ssl_conn_trust_store_path = 
+# トラストストアのタイプ：`BCFKS`、`JKS`、`PEM` のいずれか。トラストストアのパスを設定する場合は必須。トラストストアには証明書のみを含める必要があります。
+authentication_ldap_simple_ssl_conn_trust_store_type = 
 # LDAP サーバーのローカルに保存された SSL CA 証明書にアクセスするために使用されるパスワード。pem 形式の証明書にはパスワードは必要ありません。パスワードが必要なのは jsk 形式の証明書だけです。
 authentication_ldap_simple_ssl_conn_trust_store_pwd = 
 ```

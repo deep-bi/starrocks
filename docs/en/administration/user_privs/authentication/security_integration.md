@@ -47,6 +47,7 @@ PROPERTIES (
     "authentication_ldap_simple_bind_dn_pattern" = "",
     "authentication_ldap_simple_ssl_conn_allow_insecure" = "{true | false}",
     "authentication_ldap_simple_ssl_conn_trust_store_path" = "",
+    "authentication_ldap_simple_ssl_conn_trust_store_type" = "",
     "authentication_ldap_simple_ssl_conn_trust_store_pwd" = "",
     "comment" = ""
 )
@@ -157,7 +158,12 @@ For more details, see the DN matching mechanism in [Authenticate User Groups](..
 ##### authentication_ldap_simple_ssl_conn_trust_store_path
 
 - Required: No
-- Description: Local path to store the SSL CA certificate of the LDAP server. Supports pem and jks formats. You do not need to set this item if the certificate is issued by a trusted organization.
+- Description: Local path to store the SSL CA certificate of the LDAP server. Supports BCFKS, JKS and PEM formats. You do not need to set this item if the certificate is issued by a trusted organization.
+
+##### authentication_ldap_simple_ssl_conn_trust_store_type
+
+- Required: Yes, if `authentication_ldap_simple_ssl_conn_trust_store_path` is set
+- Description: The trust store type: `BCFKS`, `JKS` or `PEM`. The type is not detected, and the trust store must hold certificates only.
 
 ##### ldap_ssl_conn_trust_store_pwd
 
@@ -279,6 +285,7 @@ SHOW CREATE SECURITY INTEGRATION LDAP1；
       "authentication_ldap_simple_bind_root_pwd" = "",
       "authentication_ldap_simple_ssl_conn_allow_insecure" = "{true | false}",
       "authentication_ldap_simple_ssl_conn_trust_store_path" = "",
+      "authentication_ldap_simple_ssl_conn_trust_store_type" = "",
       "authentication_ldap_simple_ssl_conn_trust_store_pwd" = "",
       "comment" = ""
 )|

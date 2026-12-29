@@ -60,9 +60,12 @@ In a development environment, you can generate a custom SSL certificate. Use the
 ```Bash
 keytool -genkeypair -alias starrocks \
     -keypass <ssl_key_password> \
-    -keyalg RSA -keysize 1024 -validity 365 \
+    -keyalg RSA -keysize 2048 -validity 365 \
     -keystore <ssl_keystore_location> \
-    -storepass <ssl_keystore_password>
+    -storetype BCFKS \
+    -storepass <ssl_keystore_password> \
+    -providerclass org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider \
+    -providerpath $STARROCKS_HOME/lib/bc-fips-2.1.1.jar
 ```
 
 Parameters:
@@ -70,6 +73,9 @@ Parameters:
 - `-keypass`: The key password, corresponding to `ssl_key_password` in  **fe.conf**.
 - `-storepass`: The keystore file password, corresponding to `ssl_keystore_password` in  **fe.conf**.
 - `-keystore`: The storage path of the keystore file, corresponding to `ssl_keystore_location` in  **fe.conf**.
+- `-storetype`: The keystore type. The FE accepts only `BCFKS`, which `keytool` writes through the Bouncy Castle FIPS provider shipped with the FE.
+
+Both passwords must be at least 14 characters long, and RSA keys at least 2048 bits.
 
 ### Enable SSL on client
 

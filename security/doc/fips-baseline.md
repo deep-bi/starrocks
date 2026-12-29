@@ -6,9 +6,9 @@ excluded, and private-key stores use BCFKS. These settings are unconditional for
 components there is no ordinary/FIPS build profile or runtime mode switch. TLS remains
 configurable, with certificate and hostname validation on supported TLS paths.
 
-Native cryptography and Docker-image preparation are separate tasks. The native source still
-selects OpenSSL 1.1.1m the OpenSSL 3.5.9/3.1.2 inputs below are targets for that separate work,
-not integrated providers. Full BE/CN service validation, complete connector qualification,
+BE and CN link OpenSSL 3.5.7 and load the OpenSSL FIPS provider 3.1.2, as pinned in
+`thirdparty/vars.sh` and described in [FIPS.md](../../FIPS.md). Docker-image preparation is a
+separate task. Full BE/CN service validation, complete connector qualification,
 deployment-environment qualification and certificate-advisory mitigations remain open.
 
 [Java dependencies and packaging](java-fips-dependencies.md),
@@ -24,11 +24,11 @@ enforce their exact identity using another environment still requires qualificat
 
 | Component | Selected version/configuration | Notes |
 | --- | --- | --- |
-| StarRocks | DeepBI 4.1.6 release target, 4.1 source tree | Record the source commit in release metadata |
+| StarRocks | DeepBI 4.1.8 release target, 4.1 source tree | Record the source commit in release metadata |
 | Runtime OS and architecture | Ubuntu 24.04, `linux/amd64` | Container userspace, host details are TBD. Other architectures need separate testing |
 | Runtime Java | Eclipse Temurin HotSpot JDK `17.0.21+9`, Linux x64 | FE and embedded BE/CN JVMs, matching the Java 17 compilation target |
-| Native TLS/core target, separate task | OpenSSL `3.5.9` | Not integrated build separately from the validated provider and rebuild native consumers |
-| Native cryptographic module target, separate task | OpenSSL FIPS Provider `3.1.2` | Not integrated preserve the module and follow [security policy #4985][openssl-policy] |
+| Native TLS/core | OpenSSL `3.5.7` | Built separately from the validated provider |
+| Native cryptographic module | OpenSSL FIPS Provider `3.1.2` | Preserve the module and follow [security policy #4985][openssl-policy] |
 | Java cryptographic module | `org.bouncycastle:bc-fips:2.1.1` | Unchanged provider JAR, approved-only mode, BC native code disabled |
 | Java TLS | `org.bouncycastle:bctls-fips:2.1.25` | BCJSSE uses `FipsTlsCryptoProvider` in FIPS mode. Cryptography stays in BCFIPS and certificate paths pass through the shared constraint policy |
 | Java utilities | `org.bouncycastle:bcutil-fips:2.1.8` | Resolve and inspect every shipped extension classpath |
@@ -47,13 +47,13 @@ These are the expected upstream SHA-256 values. The
 hashes used by the package/startup validator. Fresh FE and Java-extension package inspection,
 JAR signature verification and BCFIPS readiness checks are recorded in the
 [runtime verification reference](java-fips-runtime.md#verification-status).
-The image task must verify the JDK archive before installation. The OpenSSL pins are inputs to
-the separate native task. Reject payload hash mismatches and preserve upstream signatures and
+The image task must verify the JDK archive before installation. The OpenSSL pins are
+inputs to the thirdparty build. Reject payload hash mismatches and preserve upstream signatures and
 provenance records.
 
 | Artifact | Expected SHA-256 | Checksum source |
 | --- | --- | --- |
-| [openssl-3.5.9.tar.gz][openssl-source] | `603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a` | [Publisher][openssl-sha] |
+| [openssl-3.5.7.tar.gz][openssl-source] | `a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8` | [Publisher][openssl-sha] |
 | [openssl-3.1.2.tar.gz][provider-source] | `a0ce69b8b97ea6a35b96875235aa453b966ba3cba8af2de23657d8b6767d6539` | [Publisher][provider-sha] |
 | [OpenJDK17U-jdk_x64_linux_hotspot_17.0.21_9.tar.gz][jdk-binary] | `8b9b611d917e3dfd8419d3566b5949226f69b052fed7e109c1368add1dfe8711` | [Publisher][jdk-sha] |
 | [bc-fips-2.1.1.jar][bc-core] | `a430d935ad6cec6d045930758457740f5a5f8f9715894e347f6800f7926a7321` | [Maven Central][bc-core-sha] |
@@ -189,11 +189,11 @@ must preserve the validated modules and permitted configuration.
 
 [openssl-certificate]: https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4985
 [openssl-policy]: https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4985.pdf
-[openssl-install]: https://github.com/openssl/openssl/blob/openssl-3.5.9/README-FIPS.md
+[openssl-install]: https://github.com/openssl/openssl/blob/openssl-3.5.7/README-FIPS.md
 [bc-certificate]: https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4943
 [bc-guide]: https://downloads.bouncycastle.org/fips-java/docs/BC-FJA-UserGuide-2.1.1.pdf
-[openssl-source]: https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
-[openssl-sha]: https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz.sha256
+[openssl-source]: https://github.com/openssl/openssl/releases/download/openssl-3.5.7/openssl-3.5.7.tar.gz
+[openssl-sha]: https://github.com/openssl/openssl/releases/download/openssl-3.5.7/openssl-3.5.7.tar.gz.sha256
 [provider-source]: https://github.com/openssl/openssl/releases/download/openssl-3.1.2/openssl-3.1.2.tar.gz
 [provider-sha]: https://github.com/openssl/openssl/releases/download/openssl-3.1.2/openssl-3.1.2.tar.gz.sha256
 [jdk-binary]: https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21%2B9/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21_9.tar.gz

@@ -132,6 +132,7 @@ PROPERTIES (
     "authentication_ldap_simple_bind_root_pwd" = "",
     "authentication_ldap_simple_ssl_conn_allow_insecure" = "{true | false}",
     "authentication_ldap_simple_ssl_conn_trust_store_path" = "",
+    "authentication_ldap_simple_ssl_conn_trust_store_type" = "",
     "authentication_ldap_simple_ssl_conn_trust_store_pwd" = "",
     "comment" = ""
 );

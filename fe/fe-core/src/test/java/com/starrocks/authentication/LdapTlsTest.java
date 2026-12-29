@@ -29,6 +29,7 @@ import java.util.Map;
 import javax.naming.directory.DirContext;
 import javax.net.ssl.SSLContext;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class LdapTlsTest {
@@ -100,6 +101,14 @@ class LdapTlsTest {
                 }
             }
         }
+    }
+
+    @Test
+    void alterAddsTrustStoreTypeToProviderCreatedWithoutOne() {
+        LDAPGroupProvider provider = new LDAPGroupProvider("untyped", Map.of(
+                LDAPGroupProvider.LDAP_LDAP_CONN_URL, "ldaps://localhost:1"));
+        assertEquals(Map.of(LDAPGroupProvider.LDAP_SSL_CONN_TRUST_STORE_TYPE, "JKS"),
+                provider.canonicalizeAlterProperties(Map.of("LDAP_SSL_CONN_TRUST_STORE_TYPE", "JKS")));
     }
 
     @Test
