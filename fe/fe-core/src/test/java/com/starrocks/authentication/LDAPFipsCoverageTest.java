@@ -252,6 +252,7 @@ class LDAPFipsCoverageTest {
             LDAPGroupProvider groups = new LDAPGroupProvider("cached", Map.of(
                     LDAPGroupProvider.LDAP_LDAP_CONN_URL, "ldap://localhost:1"));
             groups.setUserToGroupCache(Map.of(USER, Set.of("analysts")));
+            groups.setLastSuccessfulRefreshTimeMs(System.currentTimeMillis());
             assertEquals(Set.of("analysts"), groups.getGroup(IDENTITY, USER));
 
             Method fail = FipsStatus.class.getDeclaredMethod("moveToErrorStatus", String.class);
@@ -264,6 +265,10 @@ class LDAPFipsCoverageTest {
             groups.refreshGroups();
             assertEquals(Set.of("analysts"), groups.getGroup(IDENTITY, USER));
             assertThrows(FipsOperationError.class, groups::prepareForActivation);
+            long pastStaleLimitMs = (groups.getLdapCacheMaxStaleTime() + 60) * 1000L;
+            groups.setLastSuccessfulRefreshTimeMs(System.currentTimeMillis() - pastStaleLimitMs);
+            groups.refreshGroups();
+            assertEquals(Set.of(), groups.getGroup(IDENTITY, USER));
             for (boolean tls : new boolean[] {false, true}) {
                 LDAPAuthProvider login = new LDAPAuthProvider("localhost", 1, tls, "", "", SERVICE,
                         "fixture-password", BASE, "uid", USER, "");

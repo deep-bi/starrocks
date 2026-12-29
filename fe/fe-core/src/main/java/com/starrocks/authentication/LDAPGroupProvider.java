@@ -25,6 +25,7 @@ import com.starrocks.sql.analyzer.SemanticException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.bouncycastle.crypto.fips.FipsOperationError;
 
 import java.io.File;
 import java.io.IOException;
@@ -344,7 +345,8 @@ public class LDAPGroupProvider extends GroupProvider {
             // cache until it goes stale.
             refreshed = fetchGroupsInto(groups);
             FipsTlsCryptoProvider.checkReady();
-        } catch (Exception e) {
+        } catch (Exception | FipsOperationError e) {
+            // a failed FIPS module throws an Error; the stale limit below must still apply to it
             refreshed = false;
             LOG.error("LDAP group search failed for group provider: {}", name, e);
         }

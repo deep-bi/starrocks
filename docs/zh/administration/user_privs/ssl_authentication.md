@@ -22,7 +22,7 @@ sidebar_position: 40
 - `ssl_truststore_location`：指定 truststore 文件路径。该参数为可选项。
 - `ssl_truststore_type`：MySQL SSL 使用的 truststore 类型：`BCFKS`、`JKS`（默认值）或 `PEM`。truststore 只能包含证书。
 - `ssl_truststore_provider`：此 FIPS 版本不支持该参数。设置后 FE 将拒绝启动。
-- `ssl_truststore_password`：truststore 文件的访问密码。配置 `ssl_truststore_location` 时需要配置该参数。
+- `ssl_truststore_password`：truststore 文件的访问密码。`BCFKS` 和 `JKS` 格式的 truststore 必须配置该参数，`PEM` 格式不需要。
 - `ssl_security_provider_class`：此 FIPS 版本不支持该参数。设置后 FE 将拒绝启动。
 - `ssl_security_provider_name`：此 FIPS 版本不支持该参数。设置后 FE 将拒绝启动。
 - `ssl_security_provider_path`：此 FIPS 版本不支持该参数。设置后 FE 将拒绝启动。

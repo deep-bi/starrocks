@@ -22,7 +22,7 @@ StarRocks で SSL 認証を有効にするには、FE 構成ファイル **fe.co
 - `ssl_truststore_location`：トラストストアファイルのパスを指定します。このパラメータは任意です。
 - `ssl_truststore_type`：MySQL SSL で使用するトラストストアタイプ。`BCFKS`、`JKS`（デフォルト）、`PEM` のいずれかです。トラストストアには証明書のみを含める必要があります。
 - `ssl_truststore_provider`：この FIPS ビルドではサポートされません。設定されている場合、FE は起動しません。
-- `ssl_truststore_password`：トラストストアファイルにアクセスするためのパスワード。`ssl_truststore_location` を設定する場合、このパラメータが必要です。
+- `ssl_truststore_password`：トラストストアファイルにアクセスするためのパスワード。`BCFKS` および `JKS` のトラストストアでは必須です。`PEM` では不要です。
 - `ssl_security_provider_class`：この FIPS ビルドではサポートされません。設定されている場合、FE は起動しません。
 - `ssl_security_provider_name`：この FIPS ビルドではサポートされません。設定されている場合、FE は起動しません。
 - `ssl_security_provider_path`：この FIPS ビルドではサポートされません。設定されている場合、FE は起動しません。

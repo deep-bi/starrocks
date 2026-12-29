@@ -23,7 +23,7 @@ To enable SSL authentication in StarRocks, configure the following parameters in
 - `ssl_truststore_location`: Specifies the path to the truststore file. This parameter is optional.
 - `ssl_truststore_type`: The truststore type for MySQL SSL: `BCFKS`, `JKS` (default) or `PEM`. The truststore must hold certificates only.
 - `ssl_truststore_provider`: Not supported in this FIPS build. The FE refuses to start when it is set.
-- `ssl_truststore_password`: The password for accessing the truststore file. This parameter is required when `ssl_truststore_location` is set.
+- `ssl_truststore_password`: The password for accessing the truststore file. This parameter is required for `BCFKS` and `JKS` truststores. `PEM` does not need it.
 - `ssl_security_provider_class`: Not supported in this FIPS build. The FE refuses to start when it is set.
 - `ssl_security_provider_name`: Not supported in this FIPS build. The FE refuses to start when it is set.
 - `ssl_security_provider_path`: Not supported in this FIPS build. The FE refuses to start when it is set.

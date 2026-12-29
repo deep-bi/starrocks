@@ -734,7 +734,7 @@ under the License.
                 <version>4.10.0</version>
             </dependency>
 
-            <!-- keep on the same train as okhttp (tencentcloud-sdk declares 3.12.x) -->
+            <!-- keep on the same train as okhttp -->
             <dependency>
                 <groupId>com.squareup.okhttp3</groupId>
                 <artifactId>logging-interceptor</artifactId>
@@ -1415,7 +1415,6 @@ under the License.
                 <version>42.7.12</version>
             </dependency>
 
-
             <!-- https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc -->
             <!-- we need clickhouse driver for jdbc connector -->
             <dependency>
@@ -1926,8 +1925,6 @@ under the License.
                             <rules>
                                 <bannedDependencies>
                                     <excludes>
-                                        <!-- Ordinary BC conflicts with the selected FIPS provider -->
-                                        <exclude>org.bouncycastle:bcprov-jdk15on</exclude>
                                         <!-- EOL okhttp 2.x line -->
                                         <exclude>com.squareup.okhttp:*</exclude>
                                         <!-- okio-jvm below 3.4.0 is affected by CVE-2023-3635 -->
@@ -1937,8 +1934,6 @@ under the License.
                                         <!-- JSP engine, unused by FE; 9.0.93 carries CVE-2025-55754/CVE-2025-52434 -->
                                         <exclude>org.apache.tomcat:*</exclude>
                                         <exclude>org.apache.tomcat.embed:*</exclude>
-                                        <!-- tencentcloud-sdk below 3.1.1471 drags in EOL okhttp 2.7.5 -->
-                                        <exclude>com.tencentcloudapi:*:[,3.1.1471)</exclude>
                                         <!-- ships jquery 1.4.2 (CVE-2011-4969 etc.); only avro-mapred's
                                              unused tether feature references it -->
                                         <exclude>org.apache.avro:avro-ipc</exclude>

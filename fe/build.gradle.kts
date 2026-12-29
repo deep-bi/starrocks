@@ -148,7 +148,7 @@ subprojects {
             implementation("com.oracle.database.jdbc:ojdbc10:19.18.0.0")
             implementation("com.oracle.database.nls:orai18n:19.18.0.0")
             implementation("com.squareup.okhttp3:okhttp:4.10.0")
-            // keep on the same train as okhttp (tencentcloud-sdk declares 3.12.x)
+            // keep on the same train as okhttp
             implementation("com.squareup.okhttp3:logging-interceptor:4.10.0")
             implementation("com.squareup.okio:okio:3.4.0")
             // okhttp 4.10.0 drags in okio-jvm 3.0.0 (CVE-2023-3635); keep it aligned with okio
