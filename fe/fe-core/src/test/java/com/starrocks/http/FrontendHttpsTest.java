@@ -31,6 +31,8 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import org.bouncycastle.tls.AlertDescription;
+import org.bouncycastle.tls.TlsFatalAlert;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -191,7 +193,9 @@ public class FrontendHttpsTest extends StarRocksHttpTestCase {
     public void testHttpUtilsChecksHostName() {
         String url = "https://127.0.0.1:" + httpsPort + HEALTH_PATH;
         HttpRequestException e = Assertions.assertThrows(HttpRequestException.class, () -> HttpUtils.get(url, null));
-        Assertions.assertTrue(e.getCause() instanceof SSLException, String.valueOf(e.getCause()));
+        // BCJSSE reports a rejected certificate as its own IOException rather than an SSLException
+        TlsFatalAlert alert = Assertions.assertInstanceOf(TlsFatalAlert.class, e.getCause());
+        Assertions.assertEquals(AlertDescription.certificate_unknown, alert.getAlertDescription());
     }
 
     @Test

@@ -260,11 +260,14 @@ class LDAPFipsCoverageTest {
             assertThrows(FipsOperationError.class, () -> cached.createSocket("localhost", 1));
             assertThrows(FipsOperationError.class, LdapSslSocketFactory::getDefault);
             assertEquals(Set.of("analysts"), groups.getGroup(IDENTITY, USER));
-            assertThrows(FipsOperationError.class, groups::refreshGroups);
+            // a scheduled refresh must not throw, or the executor drops every later one
+            groups.refreshGroups();
+            assertEquals(Set.of("analysts"), groups.getGroup(IDENTITY, USER));
+            assertThrows(FipsOperationError.class, groups::prepareForActivation);
             for (boolean tls : new boolean[] {false, true}) {
                 LDAPAuthProvider login = new LDAPAuthProvider("localhost", 1, tls, "", "", SERVICE,
                         "fixture-password", BASE, "uid", USER, "");
-                assertEquals(new LDAPAuthProvider.TargetUserGroups(null, Set.of()),
+                assertEquals(new LDAPAuthProvider.TargetUserGroups(USER, Set.of()),
                         login.resolveMemberOfGroupsForUser("alice"));
                 assertThrows(FipsOperationError.class, () -> login.checkPassword(USER, "fixture-password"));
                 assertThrows(FipsOperationError.class, () -> login.findUserDNByRoot("alice"));
