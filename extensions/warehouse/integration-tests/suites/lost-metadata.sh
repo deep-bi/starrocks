@@ -13,7 +13,8 @@
 
 # Suite "lost-metadata": the alarm for lost warehouse metadata, and the repair. Three FEs, no compute node
 # processes.
-#   1. healthy cluster: the gauge is published and reads 0
+#   1. healthy cluster: the gauge is published and reads 0, and every FE publishes the node gauges of each
+#      warehouse
 #   2. fe3 loses the jar and writes the checkpoint image: the image has no warehouses
 #   3. fe2 (which has the jar) restarts from that image: alarm in its log, gauge above 0
 #   4. repair from fe1, which still holds the warehouses in memory, then a clean checkpoint
@@ -39,6 +40,14 @@ start_clean 2 --helper 10.86.0.1:9010; start_clean 3 --helper 10.86.0.1:9010; fe
 HEALTHY=$(names 1)
 expect "three FEs agree on the warehouses" "$HEALTHY" "$(names 2)$(names 3)"
 for i in 1 2 3; do wait_metric $i 0 100 && ok "fe$i publishes the gauge, value 0" || bad "fe$i gauge" "$(metric $i)"; done
+# No compute node runs in this suite, so all of them are registered and none is alive.
+NODE_GAUGES="default_warehouse alive=0 default_warehouse nodes=1 etl alive=0 etl nodes=1 research alive=0 research nodes=1 "
+fe_node_gauges() { nsx 0 curl -s -m 5 "http://10.86.0.$1:8030/metrics" | node_gauges | tr '\n' ' '; }
+for i in 1 2 3; do
+  for n in $(seq 1 100); do [ "$(fe_node_gauges $i)" = "$NODE_GAUGES" ] && break; sleep 1; done
+  got=$(fe_node_gauges $i)
+  [ "$got" = "$NODE_GAUGES" ] && ok "fe$i publishes the node gauges of every warehouse" || bad "fe$i node gauges" "$got"
+done
 expect "the gauge has a description on the metrics endpoint" "warehouse metadata was lost" "$(nsx 0 curl -s -m 5 http://10.86.0.1:8030/metrics | grep "HELP $GAUGE")"
 
 section "fe3 loses the jar and writes the checkpoint"

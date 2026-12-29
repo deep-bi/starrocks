@@ -67,6 +67,7 @@ class FakeFeEnvironment implements FeEnvironment {
     /** Periodic tasks by name. A test runs one by calling it; nothing runs on its own. */
     final Map<String, Runnable> periodicTasks = new LinkedHashMap<>();
     final Map<String, Long> periodicIntervals = new HashMap<>();
+    /** Gauges by series: the metric name, and the labels as the metrics endpoint prints them. */
     final Map<String, LongSupplier> gauges = new LinkedHashMap<>();
     /** The warehouse ids the serving FE state knows. A test usually points this at its manager. */
     Supplier<Collection<Long>> knownWarehouseIds = () -> Collections.singletonList(0L);
@@ -272,7 +273,23 @@ class FakeFeEnvironment implements FeEnvironment {
 
     @Override
     public void registerGauge(String name, String description, LongSupplier value) {
-        gauges.put(name, value);
+        addGauge(name, value);
+    }
+
+    @Override
+    public void registerWarehouseGauge(String name, String description, String warehouseName, LongSupplier value) {
+        addGauge(warehouseSeries(name, warehouseName), value);
+    }
+
+    static String warehouseSeries(String name, String warehouseName) {
+        return name + "{warehouse_name=\"" + warehouseName + "\"}";
+    }
+
+    /** The FE's registry keeps both gauges when one series is added twice, and prints the line twice. */
+    private void addGauge(String series, LongSupplier value) {
+        if (gauges.putIfAbsent(series, value) != null) {
+            throw new AssertionError("Gauge registered twice: " + series);
+        }
     }
 
     @Override

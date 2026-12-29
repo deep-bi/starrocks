@@ -28,6 +28,7 @@ import com.starrocks.lake.StarOSAgent;
 import com.starrocks.lake.snapshot.RestoreClusterSnapshotMgr;
 import com.starrocks.metric.Metric;
 import com.starrocks.metric.MetricRepo;
+import com.starrocks.metric.PrometheusMetricVisitor;
 import com.starrocks.persist.EditLog;
 import com.starrocks.persist.OperationType;
 import com.starrocks.persist.WALApplier;
@@ -443,6 +444,24 @@ public class LiveFeEnvironmentTest {
                 Assertions.assertEquals("live_fe_environment_test_gauge", metric.getName());
                 Assertions.assertEquals(Metric.MetricType.GAUGE, metric.getType());
                 Assertions.assertEquals(42L, metric.getValue());
+            }
+        };
+    }
+
+    @Test
+    public void warehouseGaugesCarryTheWarehouseNameAsTheirOnlyLabel(@Mocked MetricRepo metricRepo) {
+        live.registerWarehouseGauge("live_fe_environment_test_gauge", "a description", "research", () -> 42L);
+
+        new Verifications() {
+            {
+                Metric<?> metric;
+                MetricRepo.addMetric(metric = withCapture());
+                times = 1;
+                PrometheusMetricVisitor endpoint = new PrometheusMetricVisitor("starrocks_fe");
+                endpoint.visit(metric);
+                Assertions.assertEquals("# HELP starrocks_fe_live_fe_environment_test_gauge a description\n"
+                        + "# TYPE starrocks_fe_live_fe_environment_test_gauge gauge\n"
+                        + "starrocks_fe_live_fe_environment_test_gauge{warehouse_name=\"research\"} 42\n", endpoint.build());
             }
         };
     }

@@ -136,8 +136,24 @@ remove the jar from all FEs.
 
 ### Monitoring
 
-The extension watches for lost warehouse metadata. Once an FE has loaded its metadata, and then every minute, it looks
-for nodes whose warehouse it does not know. It reports on that FE in 2 places:
+Every FE publishes two gauges for each warehouse, `default_warehouse` included, with the label `warehouse_name`:
+
+- `starrocks_fe_warehouse_nodes`: the nodes registered in the warehouse.
+- `starrocks_fe_warehouse_alive_nodes`: those of them that are alive.
+
+To alert on a warehouse that has nodes but none alive:
+
+```
+starrocks_fe_warehouse_nodes > 0 and starrocks_fe_warehouse_alive_nodes == 0
+```
+
+A new node is not alive until its first heartbeat, so let the condition hold for a minute before the alert fires.
+
+A new warehouse appears within a minute. After `DROP WAREHOUSE`, both of its series stay and read 0 until that FE
+restarts. A new warehouse with the same name continues them.
+
+The extension also watches for lost warehouse metadata. Once an FE has loaded its metadata, and then every minute, it
+looks for nodes whose warehouse it does not know. It reports on that FE in 2 places:
 
 - A gauge on the FE's metrics endpoint, `starrocks_fe_warehouse_extension_orphaned_nodes`: the number of nodes whose
   warehouse this FE does not know. It is 0 on a healthy FE. Alert on a value above 0. Each FE reports its own value, so
@@ -185,6 +201,7 @@ Drop each node the ERROR line lists with `ALTER SYSTEM DROP COMPUTE NODE 'HOST:H
   a load needs only `INSERT` on the table.
 - Full vacuum selects `default_warehouse` directly. Keep compute nodes there for full vacuum and for fallback.
 - `SUSPEND WAREHOUSE`, `RESUME WAREHOUSE` and CN groups are not implemented.
+- `RunningSql` and `QueuedSql` in `SHOW WAREHOUSES` always read 0.
 - The Kubernetes operator's `StarRocksWarehouse` resource needs the FE to report a `multi-warehouse` feature. The FE
   does not, so register compute nodes by SQL.
 

@@ -24,6 +24,13 @@ expect()  { if echo "$3" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (wanted:
 # refute <name> <needle> <haystack>: passes when it does not
 refute()  { if echo "$3" | grep -qF -- "$2"; then bad "$1 (did not want: $2)" "$3"; else ok "$1"; fi; }
 
+# node_gauges: reads the metrics page of an FE and prints the node gauges of every warehouse, one per line and
+# sorted: "<warehouse> alive=<n>" and "<warehouse> nodes=<n>". A series the FE prints twice shows up twice.
+node_gauges() {
+  awk -F'["} ]+' '
+    $1=="starrocks_fe_warehouse_nodes{warehouse_name=" {print $2 " nodes=" $3}
+    $1=="starrocks_fe_warehouse_alive_nodes{warehouse_name=" {print $2 " alive=" $3}' | sort; }
+
 # Prints the line run.sh reads. Returns non-zero when a check failed.
 finish()  { echo "RESULT: $PASS passed, $FAIL failed, $SKIP skipped"; [ "$FAIL" -eq 0 ]; }
 # abort <name> [detail]: records a failed check and ends the suite. The suite's EXIT trap cleans up.

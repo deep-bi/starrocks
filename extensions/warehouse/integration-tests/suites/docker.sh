@@ -22,6 +22,7 @@
 #   - task runs: refreshes of materialized views go on after their creator loses USAGE, as on a stock FE, and
 #     runs of a scheduled task are refused
 #   - ALTER MATERIALIZED VIEW that moves a view to another warehouse needs USAGE on it, as CREATE does
+#   - the node gauges on the FE's metrics endpoint: a node stops, a warehouse is dropped, its name is used again
 #   - alter, drop, re-create
 #   - build and unit tests inside the image, against the image's own jars
 # Evidence for routing is the research node's own counters: nothing but work on research ever reaches it.
@@ -41,6 +42,18 @@ grew() { # grew <name> <before> <after> <expected delta or "any">
   else bad "$1 (wanted +$4)" "before=$2 after=$3"; fi; }
 sl() { d exec whext-fe bash /tmp/streamload.sh "$@" | tr -d '\n' | tr -s ' '; }
 state_of() { q -e "SHOW WAREHOUSES" | awk -F'|' -v w="$1" '{gsub(/ /,"",$3); gsub(/ /,"",$4); gsub(/ /,"",$5)} $3==w {print $4" nodes="$5}'; }
+# counts <warehouse>: its node gauges on the FE, "alive=<n> nodes=<n> "; empty while the FE does not publish them
+counts() { d exec whext-fe curl -s -m 5 http://127.0.0.1:8030/metrics | node_gauges | sed -n "s/^$1 //p" | tr '\n' ' '; }
+# counts_are <name> <warehouse> <alive> <nodes> [seconds]: checks both gauges, waiting up to that long for them
+counts_are() {
+  local n want="alive=$3 nodes=$4 " got
+  for n in $(seq 0 "${5:-0}"); do
+    got=$(counts "$2")
+    [ "$got" = "$want" ] && { ok "$1"; return; }
+    [ "$n" = "${5:-0}" ] || sleep 1
+  done
+  bad "$1 (wanted: $want)" "$got"
+}
 # val <statement>: the first column of the first row, run as root, as plain text
 val() { d exec -i whext-fe mysql -h127.0.0.1 -P9030 -uroot -N -B -e "$1" 2>&1 | head -1; }
 # refreshed <view>: waits up to 60 s until the materialized view poc.<view> holds the current sum of poc.t
@@ -94,6 +107,8 @@ waitalive 2 && ok "both compute nodes are alive" || abort "compute nodes not ali
 expect "the FE in the image is $FE_VERSION" "$FE_VERSION" "$(q -N -e 'SELECT current_version()')"
 expect "research is AVAILABLE with one node" "AVAILABLE nodes=1" "$(state_of research)"
 expect "the research node is in its warehouse" "172.30.86.22=true(research)" "$(alive)"
+counts_are "gauges: research appears within a minute, 1 node, alive" research 1 1 70
+counts_are "gauges: default_warehouse has 1 node, alive" default_warehouse 1 1
 d cp -q "$IT_DIR/docker/streamload.sh" whext-fe:/tmp/streamload.sh
 q -e "CREATE DATABASE poc; CREATE TABLE poc.t (id BIGINT, v STRING) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4;" >/dev/null
 
@@ -128,16 +143,21 @@ expect "Stream Load to an unknown warehouse fails" "nosuch not exist" "$(sl sl_b
 section "research node down"
 d stop -t 5 whext-cn-research >/dev/null; waitalive 1
 expect "research is UNAVAILABLE" "UNAVAILABLE nodes=1" "$(state_of research)"
+counts_are "gauges: research has 1 node, none alive" research 0 1
+counts_are "gauges: default_warehouse still has 1 node, alive" default_warehouse 1 1
 expect "query on research fails, no fallback" "Warehouse research is not available" "$(q -e "SET warehouse = 'research'; SELECT sum(id) FROM poc.t;")"
 expect "insert on research fails, no fallback" "Warehouse research is not available" "$(q -e "SET warehouse = 'research'; INSERT INTO poc.t VALUES (9001, 'x');")"
 expect "default_warehouse is not affected" "2165950" "$(q -N -e 'SELECT sum(id) FROM poc.t')"
 d start whext-cn-research >/dev/null; waitalive 2 && ok "research node is back" || bad "research node did not come back" "$(alive)"
+counts_are "gauges: the research node counts as alive again" research 1 1
 # StarMgr needs a few seconds to register a restarted node again; default_warehouse has the same window.
 for n in $(seq 1 60); do out=$(q -N -e "SET warehouse = 'research'; SELECT sum(id) FROM poc.t;"); echo "$out" | grep -q 2165950 && break; sleep 0.5; done
 expect "research works again within 30 s of the node coming back" "2165950" "$out"
 
 section "default node down"
 d stop -t 5 whext-cn-default >/dev/null; waitalive 1
+counts_are "gauges: default_warehouse has 1 node, none alive" default_warehouse 0 1
+counts_are "gauges: research still has 1 node, alive" research 1 1
 expect "research still answers queries" "2165950" "$(q -N -e "SET warehouse = 'research'; SELECT sum(id) FROM poc.t;")"
 q -e "SET warehouse = 'research'; INSERT INTO poc.t VALUES (9002, 'research while default down');" >/dev/null
 expect "research still takes inserts" "2174952" "$(q -N -e "SET warehouse = 'research'; SELECT sum(id) FROM poc.t;")"
@@ -303,11 +323,18 @@ section "alter, drop, re-create"
 expect "ALTER replica_number on a live warehouse" "replica_number=2" "$(q -e "ALTER WAREHOUSE research SET ('replica_number' = '2'); SHOW WAREHOUSES;")"
 expect "queries still work after the ALTER" "research" "$(q -N -e "SET warehouse = 'research'; SELECT @@warehouse, count(*) > 0 FROM poc.t;")"
 expect "DROP is refused while the node is there" "1 node(s) are registered in it (172.30.86.22:9050)" "$(q -e 'DROP WAREHOUSE research')"
+counts_are "gauges: research is published again after the FE restarts" research 1 1 70
 q -e "ALTER SYSTEM DROP COMPUTE NODE '172.30.86.22:9050' FROM WAREHOUSE research; DROP WAREHOUSE research;" >/dev/null
 [ -z "$(state_of research)" ] && ok "SHOW WAREHOUSES no longer lists it" || bad "research still listed" "$(state_of research)"
 expect "SET warehouse to the dropped name fails" "research not exist" "$(q -e "SET warehouse = 'research'")"
+counts_are "gauges: both read 0 after the drop" research 0 0
+# A second warehouse gets the old name. Its only node is an address where nothing runs.
+q -e "CREATE WAREHOUSE research; ALTER SYSTEM ADD COMPUTE NODE '172.30.86.23:9050' INTO WAREHOUSE research;" >/dev/null
 q -e "CREATE WAREHOUSE research2; ALTER SYSTEM ADD COMPUTE NODE '172.30.86.22:9050' INTO WAREHOUSE research2;" >/dev/null
 waitalive 2 && ok "the same node joined the re-created warehouse" || bad "node did not join research2" "$(alive)"
+# Once research2 is published, the check that adds gauges has also seen the new research.
+counts_are "gauges: research2 appears within a minute, 1 node, alive" research2 1 1 70
+counts_are "gauges: the new research uses the series of the old one, with no second line" research 0 1
 S=$(metric 22 scan)
 q -e "SET warehouse = 'research2'; SELECT sum(id) FROM poc.t;" >/dev/null; sleep 1
 grew "queries on the re-created warehouse scan on that node" "$S" "$(metric 22 scan)" any
