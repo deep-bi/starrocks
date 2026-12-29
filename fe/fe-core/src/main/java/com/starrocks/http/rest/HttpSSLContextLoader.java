@@ -35,7 +35,7 @@ public class HttpSSLContextLoader {
         if (!initialized) {
             if (Config.enable_https) {
                 if (Strings.isNullOrEmpty(Config.ssl_keystore_location)) {
-                    throw new IllegalArgumentException("HTTPS requires ssl_keystore_location");
+                    throw new IllegalArgumentException("ssl_keystore_location must be set when enable_https is true");
                 }
                 sslContext = createSSLContext();
             }
