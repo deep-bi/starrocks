@@ -233,6 +233,23 @@ public class LostWarehouseWatchTest {
         Assertions.assertEquals(1L, fe.gauges.get(LostWarehouseWatch.GAUGE).getAsLong());
     }
 
+    @Test
+    public void everyRoundPublishesTheNodeGaugesOfNewWarehouses() throws Exception {
+        MultiWarehouseManager manager = new MultiWarehouseManager(fe);
+        manager.initDefaultWarehouse();
+        fe.servingManager = manager;
+        fe.knownWarehouseIds = manager::getAllWarehouseIds;
+        Runnable round = fe.periodicTasks.get(LostWarehouseWatch.NAME);
+
+        round.run();
+        String research = FakeFeEnvironment.warehouseSeries(WarehouseNodeGauges.NODES, "research");
+        Assertions.assertFalse(fe.gauges.containsKey(research));
+
+        manager.createWarehouse(new CreateWarehouseStmt(false, "research", null, null));
+        round.run();
+        Assertions.assertTrue(fe.gauges.containsKey(research));
+    }
+
     /**
      * End to end with a real manager: warehouses and nodes exist, then the FE restarts from an image that
      * an FE without the jar wrote. The nodes are still there, the warehouses are not.

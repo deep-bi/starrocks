@@ -37,6 +37,9 @@ import java.util.Set;
  *
  * <p>A warehouse that had no nodes leaves no trace, so its loss is not detected.
  *
+ * <p>Its round also adds the {@link WarehouseNodeGauges} of new warehouses: it runs on every FE, and never on the
+ * checkpoint's copy of the FE state.
+ *
  * <p>The repair in the README works because {@code ALTER WAREHOUSE} writes the whole warehouse to the
  * edit log even when nothing changes, and replay adds a warehouse an FE does not have.
  */
@@ -56,6 +59,7 @@ final class LostWarehouseWatch {
     private static final Logger LOG = LogManager.getLogger(LostWarehouseWatch.class);
 
     private final FeEnvironment env;
+    private final WarehouseNodeGauges nodeGauges;
 
     private boolean gaugeRegistered;
     private volatile long orphanCount;
@@ -64,6 +68,7 @@ final class LostWarehouseWatch {
 
     LostWarehouseWatch(FeEnvironment env) {
         this.env = env;
+        this.nodeGauges = new WarehouseNodeGauges(env);
     }
 
     /**
@@ -81,8 +86,8 @@ final class LostWarehouseWatch {
     }
 
     /**
-     * One round: finds the nodes without a known warehouse, updates the gauge and writes to the log when there
-     * is something new to say.
+     * One round: adds the node gauges of new warehouses, finds the nodes without a known warehouse, updates the
+     * gauge and writes to the log when there is something new to say.
      *
      * @return the text written to the log in this round, or an empty string
      */
@@ -93,6 +98,7 @@ final class LostWarehouseWatch {
             env.registerGauge(GAUGE, GAUGE_DESCRIPTION, this::orphanCount);
             gaugeRegistered = true;
         }
+        nodeGauges.registerNew();
 
         List<ComputeNode> orphans = confirmedOrphans();
         orphanCount = orphans.size();

@@ -31,6 +31,7 @@ import com.starrocks.lake.snapshot.RestoreClusterSnapshotMgr;
 import com.starrocks.load.routineload.RoutineLoadJob;
 import com.starrocks.metric.GaugeMetric;
 import com.starrocks.metric.Metric;
+import com.starrocks.metric.MetricLabel;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.persist.WALApplier;
 import com.starrocks.qe.ConnectContext;
@@ -336,11 +337,20 @@ final class LiveFeEnvironment implements FeEnvironment {
 
     @Override
     public void registerGauge(String name, String description, LongSupplier value) {
-        MetricRepo.addMetric(new GaugeMetric<Long>(name, Metric.MetricUnit.NOUNIT, description) {
+        MetricRepo.addMetric(gauge(name, description, value));
+    }
+
+    @Override
+    public void registerWarehouseGauge(String name, String description, String warehouseName, LongSupplier value) {
+        MetricRepo.addMetric(gauge(name, description, value).addLabel(new MetricLabel("warehouse_name", warehouseName)));
+    }
+
+    private static GaugeMetric<Long> gauge(String name, String description, LongSupplier value) {
+        return new GaugeMetric<>(name, Metric.MetricUnit.NOUNIT, description) {
             @Override
             public Long getValue() {
                 return value.getAsLong();
             }
-        });
+        };
     }
 }

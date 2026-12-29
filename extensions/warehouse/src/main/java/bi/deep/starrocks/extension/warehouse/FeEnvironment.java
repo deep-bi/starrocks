@@ -143,6 +143,12 @@ interface FeEnvironment {
     void registerGauge(String name, String description, LongSupplier value);
 
     /**
+     * Publishes a number about one warehouse, labelled with its name. Every call adds a series that stays until
+     * the FE stops, so register each name and warehouse once: the FE publishes a repeated one twice.
+     */
+    void registerWarehouseGauge(String name, String description, String warehouseName, LongSupplier value);
+
+    /**
      * @return true when the calling thread works for a logged-in user: a SQL session or an authenticated HTTP
      *         request. Background work of the FE has no user session
      */
