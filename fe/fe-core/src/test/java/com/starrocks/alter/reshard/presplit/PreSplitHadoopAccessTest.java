@@ -109,8 +109,8 @@ class PreSplitHadoopAccessTest {
                 "fs.cosn.bucket.endpoint_suffix", "cos.ap-beijing.myqcloud.com"));
 
         Assertions.assertEquals("org.apache.hadoop.fs.CosFileSystem", hadoopConfig.get("fs.cosn.impl"));
-        Assertions.assertEquals("org.apache.hadoop.fs.CosFileSystem",
-                FileSystem.getFileSystemClass("cosn", hadoopConfig).getName());
+        // the FIPS package leaves out hadoop-cos because it bundles ordinary BouncyCastle
+        Assertions.assertThrows(RuntimeException.class, () -> FileSystem.getFileSystemClass("cosn", hadoopConfig));
         Assertions.assertTrue(hadoopConfig.getBoolean("fs.cosn.impl.disable.cache", false));
     }
 
