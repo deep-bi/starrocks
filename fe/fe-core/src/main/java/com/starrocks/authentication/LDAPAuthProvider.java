@@ -24,8 +24,10 @@ import com.google.common.cache.CacheBuilder;
 import com.google.common.collect.ImmutableSet;
 import com.starrocks.catalog.UserIdentity;
 import com.starrocks.common.Config;
+import com.starrocks.common.util.CryptoUtils;
 import com.starrocks.common.util.NetUtils;
 import com.starrocks.connector.share.security.FipsTlsCryptoProvider;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -33,7 +35,6 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Hashtable;
@@ -42,8 +43,10 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import javax.crypto.Mac;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
 import javax.naming.Context;
 import javax.naming.InvalidNameException;
 import javax.naming.NamingEnumeration;
@@ -521,10 +524,10 @@ public class LDAPAuthProvider implements AuthenticationProvider {
      */
     private static final class SuccessfulBindCache {
         private static final String KDF_ALGORITHM = "PBKDF2WithHmacSHA256";
+        private static final String PREHASH_ALGORITHM = "HmacSHA256";
         private static final int KDF_ITERATIONS = 10000;
         private static final int KDF_KEY_BITS = 256;
         private static final int SALT_BYTES = 16;
-        private static final SecureRandom RANDOM = new SecureRandom();
 
         private static volatile Ticker ticker = Ticker.systemTicker();
         private static volatile Cache<String, CachedBind> cache;
@@ -612,7 +615,7 @@ public class LDAPAuthProvider implements AuthenticationProvider {
                 return;
             }
             byte[] salt = new byte[SALT_BYTES];
-            RANDOM.nextBytes(salt);
+            CryptoUtils.secureRandom().nextBytes(salt);
             byte[] hash = hash(password, salt);
             if (hash != null) {
                 // a copy: the login's set belongs to its context, and every hit hands this one out
@@ -622,17 +625,30 @@ public class LDAPAuthProvider implements AuthenticationProvider {
         }
 
         private static byte[] hash(String password, byte[] salt) {
-            char[] chars = password.toCharArray();
-            PBEKeySpec spec = new PBEKeySpec(chars, salt, KDF_ITERATIONS, KDF_KEY_BITS);
+            byte[] passwordBytes = password.getBytes(StandardCharsets.UTF_8);
+            char[] chars = null;
+            PBEKeySpec spec = null;
             try {
-                return SecretKeyFactory.getInstance(KDF_ALGORITHM).generateSecret(spec).getEncoded();
+                // BCFIPS rejects PBKDF2 passwords below 112 bits with an Error, which would fail the login. The
+                // fixed-length HMAC lets a password of any length through; PBKDF2 still sets the cost of a guess.
+                Mac mac = Mac.getInstance(PREHASH_ALGORITHM, CryptoUtils.fipsProvider());
+                mac.init(new SecretKeySpec(salt, PREHASH_ALGORITHM));
+                chars = Hex.encodeHex(mac.doFinal(passwordBytes));
+                spec = new PBEKeySpec(chars, salt, KDF_ITERATIONS, KDF_KEY_BITS);
+                return SecretKeyFactory.getInstance(KDF_ALGORITHM, CryptoUtils.fipsProvider())
+                        .generateSecret(spec).getEncoded();
             } catch (GeneralSecurityException e) {
-                // every JDK the FE runs on ships PBKDF2WithHmacSHA256; without it, skip caching rather than fail
+                // the cache is an optimisation: without a hash, skip caching rather than fail the login
                 LOG.warn("cannot hash a password for the LDAP successful bind cache, not caching it", e);
                 return null;
             } finally {
-                spec.clearPassword();
-                Arrays.fill(chars, '\0');
+                Arrays.fill(passwordBytes, (byte) 0);
+                if (spec != null) {
+                    spec.clearPassword();
+                }
+                if (chars != null) {
+                    Arrays.fill(chars, '\0');
+                }
             }
         }
     }

@@ -251,6 +251,7 @@ public class LDAPGroupProvider extends GroupProvider {
         Map<String, Set<String>> groups = new ConcurrentHashMap<>();
         try {
             fetchGroupsInto(groups);
+            FipsTlsCryptoProvider.checkReady();
         } catch (Exception e) {
             throw new DdlException("failed to apply the new configuration to group provider '" + name
                     + "': " + e.getMessage(), e);
