@@ -26,14 +26,16 @@ every FE (`/opt/starrocks/fe/lib` in the official images), then follow the 2 ste
 
 ### Settings
 
-The extension reads the following three settings from `fe.conf` at startup. They do not appear in
+The extension reads the following five settings from `fe.conf` at startup. They do not appear in
 `ADMIN SHOW FRONTEND CONFIG`.
 
-| Key                                      | Default | Meaning                                                                                                                             |
-|------------------------------------------|---------|-------------------------------------------------------------------------------------------------------------------------------------|
-| `enable_warehouse_extension`             | `false` | Allows `CREATE WAREHOUSE`. `false` does not switch existing warehouses off: they keep working and can still be altered and dropped. |
-| `warehouse_extension_skip_version_check` | `false` | Starts the FE even if the jar was built for another FE version.                                                                     |
-| `warehouse_extension_check_usage`        | `true`  | Checks `USAGE` on a user warehouse for the queries, loads and `ALTER MATERIALIZED VIEW` of a user session. See Access control.      |
+| Key                                       | Default | Meaning                                                                                                                                                |
+|-------------------------------------------|---------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `enable_warehouse_extension`              | `false` | Allows `CREATE WAREHOUSE`. `false` does not switch existing warehouses off: they keep working and can still be altered and dropped.                    |
+| `warehouse_extension_skip_version_check`  | `false` | Starts the FE even if the jar was built for another FE version.                                                                                        |
+| `warehouse_extension_check_usage`         | `true`  | Checks `USAGE` on a user warehouse for the queries, loads and `ALTER MATERIALIZED VIEW` of a user session. See Access control.                         |
+| `warehouse_extension_compaction_fallback` | `true`  | Runs compaction on `default_warehouse` while the warehouse named by `lake_compaction_warehouse` has no live nodes. See Background work and compaction. |
+| `warehouse_extension_background_fallback` | `true`  | The same for background work and `lake_background_warehouse`.                                                                                          |
 
 A value other than `true` or `false` stops the FE at start.
 
@@ -47,11 +49,26 @@ The warehouse manager reads two existing FE settings each time it selects a ware
 | `lake_compaction_warehouse` | Lake compaction scheduled by the FE                                                                             |
 | `lake_background_warehouse` | Background work such as statistic collection, recycle-bin cleanup, dynamic partitions and tablet split or merge |
 
-An empty setting or an unknown warehouse name selects `default_warehouse`. If the named warehouse exists but has no
-live compute nodes, background resource acquisition reports it as unavailable. Compaction falls back to
-`default_warehouse` on acquisition failure and tries the configured warehouse again on the next request.
-For each setting, the extension logs the first fallback warning for a warehouse name and repeats it at most once
-every ten minutes while the problem persists. Changing to another invalid name produces a new warning immediately.
+An empty setting or an unknown warehouse name selects `default_warehouse`. While the named warehouse has no live compute
+nodes, the work also runs on `default_warehouse`. It returns as soon as the named warehouse has a live node. Automatic
+statistics collection is an exception, see Limits.
+
+To make the work wait for the named warehouse instead, switch its fallback off in `fe.conf`:
+
+- `warehouse_extension_compaction_fallback = false`: no compaction starts until the named warehouse has a live node.
+  Compaction scores grow meanwhile. With `lake_enable_ingest_slowdown = true`, the default, loads into partitions with
+  high scores can be delayed, time out or be rejected. `lake_ingest_slowdown_threshold`, `lake_ingest_slowdown_ratio`
+  and `lake_compaction_score_upper_bound` determine whether and when.
+- `warehouse_extension_background_fallback = false`: background work fails, and the FE retries it on its own schedule.
+  Meanwhile:
+  - A load whose own warehouse lost its nodes before it was published can stay invisible.
+  - Pipes stall, including pipes with a `warehouse` property. They continue once the named warehouse has a live node.
+  - Queries on every warehouse can get worse plans, because the FE cannot load column statistics into its cache.
+  - A dictionary refresh, tablet split or tablet merge requested by a statement can fail for good. Run the statement
+    again.
+
+For each setting, the extension logs a warning when the work falls back or waits, and repeats it at most once every ten
+minutes while the problem persists. Changing to another invalid name produces a new warning immediately.
 
 ### Create and use a warehouse
 
@@ -160,6 +177,11 @@ pipes stall, including pipes with a `warehouse` property.
 The two settings in [Background work and compaction](#background-work-and-compaction) move this work to another
 warehouse. Full vacuum (see [Limits](#limits)) and pipes without a `warehouse` property stay on `default_warehouse`.
 
+**A pipe on `etl` stops if `etl` loses its nodes while there are files to load.** It changes to `ERROR` after more than
+`pipe_max_consecutive_failed_task_executions` (default 5) failed loads in a row. Once a node is alive, run
+`ALTER PIPE <name> RETRY ALL`. `RESUME` alone does not load the failed files. With `lake_background_warehouse = etl` and
+`warehouse_extension_background_fallback = false`, the pipe waits instead and continues by itself.
+
 **The split is not enforced.** Any user can run on `default_warehouse` without a grant, and a user without a default
 warehouse starts there.
 
@@ -260,6 +282,9 @@ Drop each node the ERROR line lists with `ALTER SYSTEM DROP COMPUTE NODE 'HOST:H
   a load needs only `INSERT` on the table.
 - Full vacuum (`lake_enable_fullvacuum`, off by default) selects `default_warehouse` directly. Keep compute nodes there
   for full vacuum and for fallback.
+- Automatic statistics collection reads `lake_background_warehouse` directly and never falls back. It fails while the
+  warehouse named there does not exist or has no live nodes, or while the setting is empty at runtime. To use the
+  default, set it to `default_warehouse`.
 - `SUSPEND WAREHOUSE`, `RESUME WAREHOUSE` and CN groups are not implemented.
 - `RunningSql` and `QueuedSql` in `SHOW WAREHOUSES` always read 0.
 - For `default_warehouse`, `SHOW WAREHOUSES` always shows 0 nodes and `SHOW NODES FROM WAREHOUSE` lists none.

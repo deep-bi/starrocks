@@ -54,30 +54,53 @@ public final class WarehouseExtensionSettings {
      */
     public static final String KEY_CHECK_USAGE = "warehouse_extension_check_usage";
 
+    /**
+     * Runs compaction on {@code default_warehouse} while the warehouse named by {@code lake_compaction_warehouse}
+     * has no live nodes. Default {@code true}. With {@code false}, compaction waits for the named warehouse.
+     */
+    public static final String KEY_COMPACTION_FALLBACK = "warehouse_extension_compaction_fallback";
+
+    /**
+     * Runs background work on {@code default_warehouse} while the warehouse named by
+     * {@code lake_background_warehouse} has no live nodes. Default {@code true}. With {@code false}, the work
+     * fails until then. The FE retries most of it on its own schedule.
+     */
+    public static final String KEY_BACKGROUND_FALLBACK = "warehouse_extension_background_fallback";
+
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{([^}]+)\\}");
-    private static final WarehouseExtensionSettings DEFAULTS = new WarehouseExtensionSettings(false, false, true);
+    private static final WarehouseExtensionSettings DEFAULTS =
+            new WarehouseExtensionSettings(false, false, true, true, true);
 
     private static volatile WarehouseExtensionSettings current = DEFAULTS;
 
     private final boolean enabled;
     private final boolean skipVersionCheck;
     private final boolean checkUsage;
+    private final boolean compactionFallback;
+    private final boolean backgroundFallback;
 
-    private WarehouseExtensionSettings(boolean enabled, boolean skipVersionCheck, boolean checkUsage) {
+    private WarehouseExtensionSettings(boolean enabled, boolean skipVersionCheck, boolean checkUsage,
+                                       boolean compactionFallback, boolean backgroundFallback) {
         this.enabled = enabled;
         this.skipVersionCheck = skipVersionCheck;
         this.checkUsage = checkUsage;
+        this.compactionFallback = compactionFallback;
+        this.backgroundFallback = backgroundFallback;
     }
 
     /**
-     * Settings with the USAGE check on, which is its default.
+     * Settings with the USAGE check and both fallbacks on, which are their defaults.
      */
     public static WarehouseExtensionSettings of(boolean enabled, boolean skipVersionCheck) {
-        return new WarehouseExtensionSettings(enabled, skipVersionCheck, DEFAULTS.checkUsage);
+        return of(enabled, skipVersionCheck, DEFAULTS.checkUsage);
     }
 
+    /**
+     * Settings with both fallbacks on, which are their defaults.
+     */
     public static WarehouseExtensionSettings of(boolean enabled, boolean skipVersionCheck, boolean checkUsage) {
-        return new WarehouseExtensionSettings(enabled, skipVersionCheck, checkUsage);
+        return new WarehouseExtensionSettings(enabled, skipVersionCheck, checkUsage,
+                DEFAULTS.compactionFallback, DEFAULTS.backgroundFallback);
     }
 
     public static WarehouseExtensionSettings defaults() {
@@ -107,6 +130,14 @@ public final class WarehouseExtensionSettings {
         return checkUsage;
     }
 
+    public boolean isCompactionFallback() {
+        return compactionFallback;
+    }
+
+    public boolean isBackgroundFallback() {
+        return backgroundFallback;
+    }
+
     /**
      * The file the FE itself reads: {@code $STARROCKS_HOME/conf/fe.conf}.
      */
@@ -133,7 +164,9 @@ public final class WarehouseExtensionSettings {
         return new WarehouseExtensionSettings(
                 parseBoolean(props, KEY_ENABLED, DEFAULTS.enabled),
                 parseBoolean(props, KEY_SKIP_VERSION_CHECK, DEFAULTS.skipVersionCheck),
-                parseBoolean(props, KEY_CHECK_USAGE, DEFAULTS.checkUsage));
+                parseBoolean(props, KEY_CHECK_USAGE, DEFAULTS.checkUsage),
+                parseBoolean(props, KEY_COMPACTION_FALLBACK, DEFAULTS.compactionFallback),
+                parseBoolean(props, KEY_BACKGROUND_FALLBACK, DEFAULTS.backgroundFallback));
     }
 
     /**
@@ -170,6 +203,7 @@ public final class WarehouseExtensionSettings {
     @Override
     public String toString() {
         return KEY_ENABLED + "=" + enabled + ", " + KEY_SKIP_VERSION_CHECK + "=" + skipVersionCheck
-                + ", " + KEY_CHECK_USAGE + "=" + checkUsage;
+                + ", " + KEY_CHECK_USAGE + "=" + checkUsage + ", " + KEY_COMPACTION_FALLBACK + "=" + compactionFallback
+                + ", " + KEY_BACKGROUND_FALLBACK + "=" + backgroundFallback;
     }
 }
