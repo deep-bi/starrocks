@@ -43,7 +43,7 @@ public class WarehouseExtensionSettingsTest {
     }
 
     /**
-     * The safe defaults: no new warehouses, the version check on, the USAGE check on.
+     * The safe defaults: no new warehouses, the version check on, the USAGE check on, both fallbacks on.
      */
     @Test
     public void theDefaultsAreTheSafeChoices() {
@@ -52,9 +52,13 @@ public class WarehouseExtensionSettingsTest {
         Assertions.assertFalse(settings.isEnabled());
         Assertions.assertFalse(settings.isSkipVersionCheck());
         Assertions.assertTrue(settings.isCheckUsage());
+        Assertions.assertTrue(settings.isCompactionFallback());
+        Assertions.assertTrue(settings.isBackgroundFallback());
         Assertions.assertFalse(WarehouseExtensionSettings.defaults().isEnabled());
         Assertions.assertFalse(WarehouseExtensionSettings.defaults().isSkipVersionCheck());
         Assertions.assertTrue(WarehouseExtensionSettings.defaults().isCheckUsage());
+        Assertions.assertTrue(WarehouseExtensionSettings.defaults().isCompactionFallback());
+        Assertions.assertTrue(WarehouseExtensionSettings.defaults().isBackgroundFallback());
     }
 
     @Test
@@ -71,11 +75,37 @@ public class WarehouseExtensionSettingsTest {
     }
 
     @Test
+    public void eachFallbackHasItsOwnSwitch() {
+        WarehouseExtensionSettings compactionOff = WarehouseExtensionSettings.fromProperties(
+                props(WarehouseExtensionSettings.KEY_COMPACTION_FALLBACK, "false"));
+        Assertions.assertFalse(compactionOff.isCompactionFallback());
+        Assertions.assertTrue(compactionOff.isBackgroundFallback());
+
+        WarehouseExtensionSettings backgroundOff = WarehouseExtensionSettings.fromProperties(
+                props(WarehouseExtensionSettings.KEY_BACKGROUND_FALLBACK, "false"));
+        Assertions.assertTrue(backgroundOff.isCompactionFallback());
+        Assertions.assertFalse(backgroundOff.isBackgroundFallback());
+
+        Assertions.assertTrue(WarehouseExtensionSettings.of(true, false).isCompactionFallback(), "on unless said otherwise");
+        Assertions.assertTrue(WarehouseExtensionSettings.of(true, false).isBackgroundFallback(), "on unless said otherwise");
+        for (String key : Arrays.asList(WarehouseExtensionSettings.KEY_COMPACTION_FALLBACK,
+                WarehouseExtensionSettings.KEY_BACKGROUND_FALLBACK)) {
+            IllegalArgumentException typo = Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> WarehouseExtensionSettings.fromProperties(props(key, "flase")));
+            Assertions.assertTrue(typo.getMessage().contains(key), typo.getMessage());
+        }
+    }
+
+    @Test
     public void theKeysAreTheDocumentedOnes() {
         Assertions.assertEquals("enable_warehouse_extension", WarehouseExtensionSettings.KEY_ENABLED);
         Assertions.assertEquals("warehouse_extension_skip_version_check",
                 WarehouseExtensionSettings.KEY_SKIP_VERSION_CHECK);
         Assertions.assertEquals("warehouse_extension_check_usage", WarehouseExtensionSettings.KEY_CHECK_USAGE);
+        Assertions.assertEquals("warehouse_extension_compaction_fallback",
+                WarehouseExtensionSettings.KEY_COMPACTION_FALLBACK);
+        Assertions.assertEquals("warehouse_extension_background_fallback",
+                WarehouseExtensionSettings.KEY_BACKGROUND_FALLBACK);
     }
 
     @Test
@@ -188,7 +218,8 @@ public class WarehouseExtensionSettingsTest {
 
         Assertions.assertSame(on, WarehouseExtensionSettings.current());
         Assertions.assertEquals("enable_warehouse_extension=true, warehouse_extension_skip_version_check=true,"
-                + " warehouse_extension_check_usage=true", on.toString());
+                + " warehouse_extension_check_usage=true, warehouse_extension_compaction_fallback=true,"
+                + " warehouse_extension_background_fallback=true", on.toString());
     }
 
     @Test

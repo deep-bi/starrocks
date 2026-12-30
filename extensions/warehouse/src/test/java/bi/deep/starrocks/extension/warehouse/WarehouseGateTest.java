@@ -20,6 +20,7 @@ import com.starrocks.common.ErrorCode;
 import com.starrocks.common.ErrorReportException;
 import com.starrocks.common.util.UUIDUtil;
 import com.starrocks.lake.StarOSAgent;
+import com.starrocks.persist.DropWarehouseLog;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.QueryDetail;
 import com.starrocks.qe.SessionVariable;
@@ -36,6 +37,7 @@ import com.starrocks.warehouse.cngroup.ComputeResourceProvider;
 import com.starrocks.warehouse.cngroup.LazyComputeResource;
 import com.starrocks.warehouse.cngroup.WarehouseComputeResource;
 import com.starrocks.warehouse.cngroup.WarehouseComputeResourceProvider;
+import mockit.Delegate;
 import mockit.Expectations;
 import mockit.Injectable;
 import mockit.Mocked;
@@ -50,7 +52,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -58,11 +62,18 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -80,10 +91,8 @@ public class WarehouseGateTest {
         @Override
         public Optional<ComputeResource> acquireComputeResource(Warehouse warehouse, CRAcquireContext acquireContext) {
             served.add(warehouse.getId());
-            if (!hasLiveNodes) {
-                return Optional.empty();
-            }
-            return Optional.of(WarehouseComputeResource.of(warehouse.getId()));
+            ComputeResource resource = WarehouseComputeResource.of(warehouse.getId());
+            return isResourceAvailable(resource) ? Optional.of(resource) : Optional.empty();
         }
 
         @Override
@@ -100,10 +109,12 @@ public class WarehouseGateTest {
 
         /** What the FE's own availability check answers: whether the warehouse has live nodes. */
         boolean hasLiveNodes = true;
+        /** Warehouses without live nodes while the others have some. */
+        final Set<Long> withoutLiveNodes = new HashSet<>();
 
         @Override
         public boolean isResourceAvailable(ComputeResource computeResource) {
-            return hasLiveNodes;
+            return hasLiveNodes && !withoutLiveNodes.contains(computeResource.getWarehouseId());
         }
 
         @Override
@@ -306,7 +317,8 @@ public class WarehouseGateTest {
         Config.lake_compaction_warehouse = "research";
         Assertions.assertEquals(etl, manager.getBackgroundComputeResource(tableId).getWarehouseId());
         Assertions.assertEquals(research, manager.getCompactionComputeResource(tableId).getWarehouseId());
-        Assertions.assertEquals(Arrays.asList(research, research, etl, etl, research), provider.served);
+        Assertions.assertEquals(Arrays.asList(research, research, research, research, etl, etl, research),
+                provider.served);
         Assertions.assertTrue(fe.usageChecks.isEmpty());
     }
 
@@ -317,8 +329,12 @@ public class WarehouseGateTest {
         Config.lake_background_warehouse = name;
         Config.lake_compaction_warehouse = name;
 
-        Assertions.assertEquals(WarehouseManager.DEFAULT_WAREHOUSE_ID, manager.getBackgroundWarehouse().getId());
-        Assertions.assertSame(WarehouseManager.DEFAULT_RESOURCE, manager.getCompactionComputeResource(42L));
+        for (boolean fallback : new boolean[] {true, false}) {
+            FallbackSettings.install(fallback, fallback);
+            Assertions.assertEquals(WarehouseManager.DEFAULT_WAREHOUSE_ID, manager.getBackgroundWarehouse().getId());
+            Assertions.assertSame(WarehouseManager.DEFAULT_RESOURCE, manager.getCompactionComputeResource(42L));
+            Assertions.assertEquals(1, manager.getAllWorkerGroupCount(), "default_warehouse is the target");
+        }
         Assertions.assertTrue(provider.served.isEmpty());
     }
 
@@ -362,8 +378,6 @@ public class WarehouseGateTest {
             {
                 GlobalStateMgr.getCurrentState();
                 result = state;
-                state.getWarehouseMgr();
-                result = stockProviderManager;
                 state.getStarOSAgent();
                 result = starMgr;
                 starMgr.getWorkersByWorkerGroup(groupId);
@@ -441,21 +455,316 @@ public class WarehouseGateTest {
     }
 
     @Test
-    public void onlyCompactionFallsBackWhenTheConfiguredWarehouseHasNoLiveNodes() {
+    public void bothFallBackByDefaultWhileTheConfiguredWarehouseHasNoLiveNodes() {
         fe.sessionUser = "analyst";
         Config.lake_background_warehouse = "research";
-        Config.lake_compaction_warehouse = "research";
-        provider.hasLiveNodes = false;
+        Config.lake_compaction_warehouse = "etl";
+        provider.withoutLiveNodes.addAll(Arrays.asList(research, etl));
 
-        ErrorReportException error = Assertions.assertThrows(ErrorReportException.class,
-                () -> manager.getBackgroundComputeResource(42L));
-        Assertions.assertEquals(ErrorCode.ERR_WAREHOUSE_UNAVAILABLE, error.getErrorCode());
+        assertBackgroundRunsOn(WarehouseManager.DEFAULT_WAREHOUSE_ID);
         Assertions.assertSame(WarehouseManager.DEFAULT_RESOURCE, manager.getCompactionComputeResource(42L));
-        Assertions.assertEquals(Arrays.asList(research, research), provider.served);
 
-        provider.hasLiveNodes = true;
-        Assertions.assertEquals(research, manager.getCompactionComputeResource(42L).getWarehouseId());
+        provider.withoutLiveNodes.clear();
+        assertBackgroundRunsOn(research);
+        Assertions.assertEquals(etl, manager.getCompactionComputeResource(42L).getWarehouseId());
         Assertions.assertTrue(fe.usageChecks.isEmpty());
+    }
+
+    /**
+     * The FE's own provider looks for live nodes whenever it is asked for a resource. The last node can die between two
+     * lookups, so the work has to run on the resource that decided its fallback.
+     */
+    @Test
+    public void oneLookupDecidesTheFallbackOfBackgroundWorkAndSuppliesItsResource(
+            @Mocked GlobalStateMgr state, @Injectable StarOSAgent starMgr) throws Exception {
+        MultiWarehouseManager feProviderManager = new MultiWarehouseManager(fe);
+        feProviderManager.initDefaultWarehouse();
+        Warehouse warehouse = manager.getWarehouse(research);
+        feProviderManager.replayCreateWarehouse(warehouse);
+        long groupId = warehouse.getAnyWorkerGroupId();
+        ComputeNode node = new ComputeNode(20001L, "cn", 9050);
+        node.setAlive(true);
+        AtomicInteger lookups = new AtomicInteger();
+        new Expectations() {
+            {
+                GlobalStateMgr.getCurrentState();
+                result = state;
+                state.getStarOSAgent();
+                result = starMgr;
+                starMgr.getWorkersByWorkerGroup(groupId);
+                result = new Delegate<List<Long>>() {
+                    List<Long> onlyTheFirstLookupFindsANode() {
+                        return lookups.incrementAndGet() == 1 ? List.of(node.getId()) : List.of();
+                    }
+                };
+                state.getNodeMgr().getClusterInfo().getBackendOrComputeNode(node.getId());
+                result = node;
+            }
+        };
+        Config.lake_background_warehouse = warehouse.getName();
+
+        Assertions.assertEquals(research, feProviderManager.getBackgroundComputeResource().getWarehouseId());
+        Assertions.assertEquals(1, lookups.getAndSet(0));
+        Assertions.assertEquals(research, feProviderManager.getBackgroundComputeResource(42L).getWarehouseId());
+        Assertions.assertEquals(1, lookups.get());
+    }
+
+    @Test
+    public void aFallbackNeedsALiveNodeInTheDefaultWarehouse() {
+        long defaultId = WarehouseManager.DEFAULT_WAREHOUSE_ID;
+        Config.lake_background_warehouse = "research";
+        provider.withoutLiveNodes.addAll(Arrays.asList(research, defaultId));
+
+        assertUnavailable("default_warehouse", () -> manager.getBackgroundComputeResource());
+        assertUnavailable("default_warehouse", () -> manager.getBackgroundComputeResource(42L));
+        Assertions.assertEquals(Arrays.asList(research, defaultId, research, defaultId), provider.served);
+    }
+
+    @Test
+    public void inSharedNothingModeBackgroundWorkGetsTheFeDefault() {
+        Config.lake_background_warehouse = "research";
+        Config.run_mode = "shared_nothing";
+        RunMode.detectRunMode();
+        fe.sharedData = false;
+
+        Assertions.assertSame(WarehouseManager.DEFAULT_RESOURCE, manager.getBackgroundComputeResource());
+        Assertions.assertSame(WarehouseManager.DEFAULT_RESOURCE, manager.getBackgroundComputeResource(42L));
+    }
+
+    /**
+     * Background work can run on a user's thread. The FE's acquisition error marks the statement on that thread as
+     * failed, so a fallback must not go through it.
+     */
+    @Test
+    public void aFallbackDoesNotFailTheStatementOnTheThread(@Mocked ConnectContext session) {
+        Config.lake_background_warehouse = "research";
+        provider.withoutLiveNodes.add(research);
+
+        assertBackgroundRunsOn(WarehouseManager.DEFAULT_WAREHOUSE_ID);
+
+        new Verifications() {
+            {
+                session.getState();
+                times = 0;
+            }
+        };
+    }
+
+    /**
+     * DROP WAREHOUSE can finish right after the name was found. A lookup by ID then marks the statement on this thread
+     * as failed. DROP can also finish during the node lookup, even if that lookup still finds a live node.
+     */
+    @Test
+    public void aConcurrentDropLeavesNoErrorInTheSession(@Mocked GlobalStateMgr state, @Injectable StarOSAgent starMgr)
+            throws Exception {
+        Warehouse warehouse = manager.getWarehouse(research);
+        DropWarehouseLog drop = new DropWarehouseLog(warehouse.getName());
+        AtomicBoolean dropDuringNodeLookup = new AtomicBoolean();
+        MultiWarehouseManager racing = new MultiWarehouseManager(fe) {
+            @Override
+            public Warehouse getWarehouseAllowNull(String name) {
+                Warehouse found = super.getWarehouseAllowNull(name);
+                if (name.equals(warehouse.getName()) && !dropDuringNodeLookup.get()) {
+                    CompletableFuture.runAsync(() -> replayDropWarehouse(drop)).join();
+                }
+                return found;
+            }
+        };
+        racing.initDefaultWarehouse();
+        ComputeNode node = new ComputeNode(20001L, "cn", 9050);
+        node.setAlive(true);
+        new Expectations() {
+            {
+                GlobalStateMgr.getCurrentState();
+                result = state;
+                state.getWarehouseMgr();
+                result = racing;
+                state.getStarOSAgent();
+                result = starMgr;
+                starMgr.getWorkersByWorkerGroup(anyLong);
+                result = new Delegate<List<Long>>() {
+                    List<Long> findsTheNode() {
+                        if (dropDuringNodeLookup.get()) {
+                            CompletableFuture.runAsync(() -> racing.replayDropWarehouse(drop)).join();
+                        }
+                        return List.of(node.getId());
+                    }
+                };
+                state.getNodeMgr().getClusterInfo().getBackendOrComputeNode(node.getId());
+                result = node;
+            }
+        };
+        Config.lake_background_warehouse = warehouse.getName();
+        ConnectContext session = new ConnectContext();
+        List<Supplier<Long>> work = List.of(
+                () -> racing.getBackgroundWarehouse().getId(),
+                () -> racing.getBackgroundComputeResource().getWarehouseId(),
+                () -> racing.getBackgroundComputeResource(42L).getWarehouseId());
+
+        try (var ignored = session.bindScope()) {
+            for (boolean duringNodeLookup : new boolean[] {false, true}) {
+                dropDuringNodeLookup.set(duringNodeLookup);
+                for (Supplier<Long> chosenWarehouse : work) {
+                    racing.replayCreateWarehouse(warehouse);
+                    Assertions.assertEquals(WarehouseManager.DEFAULT_WAREHOUSE_ID, chosenWarehouse.get());
+                    Assertions.assertFalse(session.getState().isError(), session.getState().getErrorMessage());
+                }
+            }
+        }
+    }
+
+    @Test
+    public void withoutFallbackBothWaitForTheConfiguredWarehouse() {
+        FallbackSettings.install(false, false);
+        Config.lake_background_warehouse = "research";
+        Config.lake_compaction_warehouse = "etl";
+        provider.withoutLiveNodes.addAll(Arrays.asList(research, etl));
+
+        assertBackgroundWaitsFor(research);
+        assertUnavailable("etl", () -> manager.getCompactionComputeResource(42L));
+        Assertions.assertFalse(provider.served.contains(WarehouseManager.DEFAULT_WAREHOUSE_ID));
+
+        provider.withoutLiveNodes.clear();
+        assertBackgroundRunsOn(research);
+        Assertions.assertEquals(etl, manager.getCompactionComputeResource(42L).getWarehouseId());
+    }
+
+    @Test
+    public void eachSwitchDecidesOnlyForItsOwnWork() {
+        Config.lake_background_warehouse = "research";
+        Config.lake_compaction_warehouse = "research";
+        provider.withoutLiveNodes.add(research);
+
+        FallbackSettings.install(true, false);
+        Assertions.assertSame(WarehouseManager.DEFAULT_RESOURCE, manager.getCompactionComputeResource(42L));
+        assertBackgroundWaitsFor(research);
+
+        FallbackSettings.install(false, true);
+        assertUnavailable("research", () -> manager.getCompactionComputeResource(42L));
+        assertBackgroundRunsOn(WarehouseManager.DEFAULT_WAREHOUSE_ID);
+    }
+
+    /** The FE's scheduler leaves its backlog alone while the number of targets is 0, so this count has to warn. */
+    @Test
+    public void compactionHasNoTargetWhileItWaits() {
+        Config.lake_compaction_warehouse = "research";
+        provider.withoutLiveNodes.add(research);
+        Assertions.assertEquals(1, manager.getAllWorkerGroupCount(), "the fallback is a target");
+
+        FallbackSettings.install(false, true);
+        List<LogEvent> warnings = captureRoutingWarnings(
+                () -> Assertions.assertEquals(0, manager.getAllWorkerGroupCount()));
+        Assertions.assertEquals(Arrays.asList("Warehouse 'research' configured by lake_compaction_warehouse has no"
+                + " available compute nodes. Waiting for it."), messages(warnings));
+
+        provider.withoutLiveNodes.clear();
+        Assertions.assertEquals(1, manager.getAllWorkerGroupCount());
+    }
+
+    private void assertBackgroundRunsOn(long warehouseId) {
+        Assertions.assertEquals(warehouseId, manager.getBackgroundWarehouse().getId());
+        Assertions.assertEquals(warehouseId, manager.getBackgroundWarehouse(42L).getId());
+        Assertions.assertEquals(warehouseId, manager.getBackgroundComputeResource().getWarehouseId());
+        Assertions.assertEquals(warehouseId, manager.getBackgroundComputeResource(42L).getWarehouseId());
+    }
+
+    /** Some FE callers read only the warehouse, so asking for it never fails. Asking for its nodes does. */
+    private void assertBackgroundWaitsFor(long warehouseId) {
+        Assertions.assertEquals(warehouseId, manager.getBackgroundWarehouse().getId());
+        Assertions.assertEquals(warehouseId, manager.getBackgroundWarehouse(42L).getId());
+        String name = manager.getWarehouse(warehouseId).getName();
+        assertUnavailable(name, () -> manager.getBackgroundComputeResource());
+        assertUnavailable(name, () -> manager.getBackgroundComputeResource(42L));
+    }
+
+    private static void assertUnavailable(String warehouse, Executable work) {
+        ErrorReportException error = Assertions.assertThrows(ErrorReportException.class, work);
+        Assertions.assertEquals(ErrorCode.ERR_WAREHOUSE_UNAVAILABLE, error.getErrorCode());
+        Assertions.assertTrue(error.getMessage().contains(warehouse), error.getMessage());
+    }
+
+    @Test
+    public void aFailedLookupCountsAsAWarehouseWithoutLiveNodes(@Injectable ComputeResourceProvider delegate) {
+        Config.lake_background_warehouse = "research";
+        Config.lake_compaction_warehouse = "research";
+        Warehouse warehouse = manager.getWarehouse(research);
+        MultiWarehouseManager failingManager = new MultiWarehouseManager(fe, delegate);
+        failingManager.initDefaultWarehouse();
+        failingManager.replayCreateWarehouse(warehouse);
+        long groupId = warehouse.getAnyWorkerGroupId();
+        new Expectations() {
+            {
+                delegate.ofComputeResource(research, groupId);
+                result = new IllegalStateException("provider failure");
+            }
+        };
+
+        List<LogEvent> warnings = captureRoutingWarnings(() -> {
+            Assertions.assertEquals(WarehouseManager.DEFAULT_WAREHOUSE_ID,
+                    failingManager.getBackgroundWarehouse().getId());
+            FallbackSettings.install(false, false);
+            Assertions.assertSame(warehouse, failingManager.getBackgroundWarehouse());
+            assertUnavailable("research", () -> failingManager.getBackgroundComputeResource());
+            assertUnavailable("research", () -> failingManager.getCompactionComputeResource(1L));
+        });
+
+        String background = "Warehouse 'research' configured by lake_background_warehouse could not provide compute"
+                + " (java.lang.IllegalStateException: provider failure). ";
+        Assertions.assertEquals(Arrays.asList(
+                background + "Using default_warehouse.",
+                background + "Waiting for it.",
+                background.replace("lake_background", "lake_compaction") + "Waiting for it."), messages(warnings));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, Using default_warehouse.", "false, Waiting for it."})
+    public void anEmptyWarehouseIsReportedOncePerIntervalForEachSetting(boolean fallback, String outcome) {
+        FallbackSettings.install(fallback, fallback);
+        Config.lake_background_warehouse = "research";
+        Config.lake_compaction_warehouse = "research";
+        provider.withoutLiveNodes.add(research);
+
+        List<LogEvent> warnings = captureRoutingWarnings(() -> {
+            for (long pause : new long[] {0L, 1L, 599_998L, 1L}) {
+                fe.clock += pause;
+                manager.getBackgroundWarehouse(42L);
+                if (fallback) {
+                    manager.getCompactionComputeResource(42L);
+                } else {
+                    assertUnavailable("research", () -> manager.getCompactionComputeResource(42L));
+                }
+            }
+        });
+
+        String background = "Warehouse 'research' configured by lake_background_warehouse has no available compute"
+                + " nodes. " + outcome;
+        String compaction = background.replace("lake_background", "lake_compaction");
+        Assertions.assertEquals(Arrays.asList(background, compaction, background, compaction), messages(warnings));
+    }
+
+    /** Compaction runs on default_warehouse until the named warehouse exists, then it waits. The log says so. */
+    @Test
+    public void aWarehouseCreatedWithoutNodesIsReportedAtOnce() {
+        FallbackSettings.install(false, false);
+        Config.lake_compaction_warehouse = "reports";
+
+        List<LogEvent> warnings = captureRoutingWarnings(() -> {
+            Assertions.assertSame(WarehouseManager.DEFAULT_RESOURCE, manager.getCompactionComputeResource(42L));
+            Assertions.assertDoesNotThrow(
+                    () -> manager.createWarehouse(new CreateWarehouseStmt(false, "reports", null, null)));
+            provider.withoutLiveNodes.add(manager.getWarehouse("reports").getId());
+            assertUnavailable("reports", () -> manager.getCompactionComputeResource(42L));
+            assertUnavailable("reports", () -> manager.getCompactionComputeResource(42L));
+        });
+
+        Assertions.assertEquals(Arrays.asList(
+                "Warehouse 'reports' configured by lake_compaction_warehouse does not exist. Using default_warehouse.",
+                "Warehouse 'reports' configured by lake_compaction_warehouse has no available compute nodes."
+                        + " Waiting for it."), messages(warnings));
+    }
+
+    private static List<String> messages(List<LogEvent> events) {
+        return events.stream().map(event -> event.getMessage().getFormattedMessage()).collect(Collectors.toList());
     }
 
     @Test

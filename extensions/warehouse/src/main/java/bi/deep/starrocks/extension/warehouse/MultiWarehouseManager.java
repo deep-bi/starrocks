@@ -134,55 +134,97 @@ public class MultiWarehouseManager extends WarehouseManager {
         return env.nodeById(nodeId);
     }
 
+    /**
+     * The fallback is also decided here for callers that ask only for the warehouse: dynamic partitions, dictionary
+     * refresh, statistics and FrontendDaemon.acquireBackgroundComputeResource(). The FE acquires the nodes in a second
+     * step, which fails if the last one dies in between. Without the fallback the caller still gets the configured
+     * warehouse, never an exception. Acquiring its nodes then fails, and each caller decides whether to retry.
+     */
     @Override
     public Warehouse getBackgroundWarehouse() {
         Warehouse warehouse = configuredWarehouse(Config.lake_background_warehouse, backgroundWarning);
-        return warehouse == null ? super.getBackgroundWarehouse() : warehouse;
+        if (warehouse == null) {
+            return super.getBackgroundWarehouse();
+        }
+        boolean fallback = WarehouseExtensionSettings.current().isBackgroundFallback();
+        if (liveResource(warehouse, backgroundWarning, fallback) == null && fallback) {
+            return super.getBackgroundWarehouse();
+        }
+        return warehouse;
     }
 
     @Override
     public ComputeResource getBackgroundComputeResource() {
-        return acquireMaintenanceResource(getBackgroundWarehouse());
+        ComputeResource resource = configuredResource(Config.lake_background_warehouse, backgroundWarning,
+                WarehouseExtensionSettings.current().isBackgroundFallback());
+        return resource == null ? acquireComputeResource(super.getBackgroundWarehouse().getId()) : resource;
     }
 
     @Override
     public ComputeResource getBackgroundComputeResource(long tableId) {
-        return acquireMaintenanceResource(getBackgroundWarehouse(tableId));
+        return getBackgroundComputeResource();
     }
 
     /**
      * The FE compaction scheduler uses this count to stop scanning when every target is full. All tables
-     * share one compaction target, either the configured warehouse or the default fallback.
+     * share one compaction target, either the configured warehouse or the default fallback. While compaction
+     * waits for the configured warehouse there is no target, so one lookup per round skips the whole backlog.
      */
     @Override
     public int getAllWorkerGroupCount() {
-        return 1;
+        if (WarehouseExtensionSettings.current().isCompactionFallback()) {
+            return 1;
+        }
+        Warehouse warehouse = configuredWarehouse(Config.lake_compaction_warehouse, compactionWarning);
+        return warehouse == null || liveResource(warehouse, compactionWarning, false) != null ? 1 : 0;
     }
 
     @Override
     public ComputeResource getCompactionComputeResource(long tableId) {
-        Warehouse warehouse = configuredWarehouse(Config.lake_compaction_warehouse, compactionWarning);
-        if (warehouse != null && env.isSharedData()) {
-            String problem;
-            try {
-                // Acquisition logs a WARN for every empty warehouse. The extension has one resource per warehouse.
-                ComputeResource resource = computeResourceProvider.ofComputeResource(
-                        warehouse.getId(), warehouse.getAnyWorkerGroupId());
-                if (computeResourceProvider.isResourceAvailable(resource)) {
-                    return resource;
-                }
-                problem = "has no available compute nodes";
-            } catch (RuntimeException e) {
-                problem = "could not provide compute (" + e + ")";
-            }
-            compactionWarning.report(warehouse.getName(), problem, env.currentTimeMillis());
-        }
-        return super.getCompactionComputeResource(tableId);
+        ComputeResource resource = configuredResource(Config.lake_compaction_warehouse, compactionWarning,
+                WarehouseExtensionSettings.current().isCompactionFallback());
+        return resource == null ? super.getCompactionComputeResource(tableId) : resource;
     }
 
-    private ComputeResource acquireMaintenanceResource(Warehouse warehouse) {
-        // Maintenance can run on a user's thread. The FE's long overload delegates back to the session USAGE check.
-        return super.acquireComputeResource(CRAcquireContext.of(warehouse.getId()));
+    /**
+     * Returns the resource of the configured warehouse, or null when the caller should use the FE's default for this
+     * kind of work. One lookup decides that and supplies the resource. With a second one, a node that dies in between
+     * would fail work that has a fallback.
+     *
+     * @throws ErrorReportException when the work waits for the configured warehouse. The FE compaction scheduler skips
+     *                              a partition on this type. Any other type ends its round.
+     */
+    private ComputeResource configuredResource(String name, RoutingWarning warning, boolean fallback) {
+        Warehouse warehouse = configuredWarehouse(name, warning);
+        if (warehouse == null || !env.isSharedData()) {
+            return null;
+        }
+        ComputeResource resource = liveResource(warehouse, warning, fallback);
+        if (resource == null && !fallback) {
+            throw ErrorReportException.report(ErrorCode.ERR_WAREHOUSE_UNAVAILABLE, warehouse.getName());
+        }
+        return resource;
+    }
+
+    /** Returns null, after a warning, when the warehouse has no live nodes or is gone, or when the lookup fails. */
+    private ComputeResource liveResource(Warehouse warehouse, RoutingWarning warning, boolean fallback) {
+        String problem;
+        try {
+            long id = warehouse.getId();
+            long workerGroupId = warehouse.getAnyWorkerGroupId();
+            // Acquisition logs a WARN for every empty warehouse. The extension has one resource per warehouse.
+            ComputeResource resource = computeResourceProvider.ofComputeResource(id, workerGroupId);
+            // DROP can finish during the check, even if the check still finds a node.
+            if (computeResourceProvider.isResourceAvailable(new ResolvedResource(id, workerGroupId))
+                    && warehouseExists(id)) {
+                return resource;
+            }
+            problem = "has no available compute nodes";
+        } catch (RuntimeException e) {
+            problem = "could not provide compute (" + e + ")";
+        }
+        warning.report(warehouse.getName(), problem, !fallback, env.currentTimeMillis());
+        return null;
     }
 
     /** Returns null when the caller should use the FE's default for this kind of work. */
@@ -192,28 +234,48 @@ public class MultiWarehouseManager extends WarehouseManager {
         }
         Warehouse warehouse = getWarehouseAllowNull(name);
         if (warehouse == null) {
-            warning.report(name, "does not exist", env.currentTimeMillis());
+            warning.report(name, "does not exist", false, env.currentTimeMillis());
         }
         return warehouse;
+    }
+
+    /**
+     * A resource with a known worker group, only for the node check. The FE's own resource looks the warehouse up by ID
+     * on every use. After a DROP, that lookup marks the statement on the calling thread as failed, although the work
+     * falls back.
+     */
+    private record ResolvedResource(long warehouseId, long workerGroupId) implements ComputeResource {
+        @Override
+        public long getWarehouseId() {
+            return warehouseId;
+        }
+
+        @Override
+        public long getWorkerGroupId() {
+            return workerGroupId;
+        }
     }
 
     private static final class RoutingWarning {
         private final String setting;
         private String lastWarehouse;
+        private boolean lastWaiting;
         private long lastWarningMs;
 
         private RoutingWarning(String setting) {
             this.setting = setting;
         }
 
-        private synchronized void report(String warehouse, String problem, long now) {
-            if (warehouse.equals(lastWarehouse) && now >= lastWarningMs
+        private synchronized void report(String warehouse, String problem, boolean waiting, long now) {
+            if (warehouse.equals(lastWarehouse) && waiting == lastWaiting && now >= lastWarningMs
                     && now - lastWarningMs < ROUTING_WARNING_INTERVAL_MS) {
                 return;
             }
             lastWarehouse = warehouse;
+            lastWaiting = waiting;
             lastWarningMs = now;
-            LOG.warn("Warehouse '{}' configured by {} {}. Using {}.", warehouse, setting, problem, DEFAULT_WAREHOUSE_NAME);
+            LOG.warn("Warehouse '{}' configured by {} {}. {}.", warehouse, setting, problem,
+                    waiting ? "Waiting for it" : "Using " + DEFAULT_WAREHOUSE_NAME);
         }
     }
 
