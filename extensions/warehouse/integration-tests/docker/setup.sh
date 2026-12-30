@@ -11,23 +11,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Builds the Docker cluster from scratch: MinIO, 1 FE with the extension jar, 2 compute nodes (one per
-# warehouse). Needs SUITE_DIR, EXT_JAR and IMAGE in the environment.
+# Builds the Docker cluster from scratch: an S3 object store, 1 FE with the extension jar, 2 compute nodes
+# (one per warehouse). Needs SUITE_DIR, EXT_JAR, IMAGE and S3_IMAGE in the environment.
 set -e
 D=$SUITE_DIR
 IMG=$IMAGE
 d() { timeout 120 docker "$@"; }
-for c in whext-fe whext-cn-default whext-cn-research whext-minio; do d rm -f $c >/dev/null 2>&1 || true; done
+# whext-minio held the address of the object store in earlier versions of this suite.
+for c in whext-fe whext-cn-default whext-cn-research whext-s3 whext-minio; do d rm -f -v $c >/dev/null 2>&1 || true; done
 d network inspect whext-net >/dev/null 2>&1 || d network create --subnet 172.30.86.0/24 whext-net >/dev/null
-# Throwaway MinIO keys for this run only. They stay in this file and are never printed.
-printf 'MINIO_ROOT_USER=whext%s\nMINIO_ROOT_PASSWORD=%s\n' "$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$(head -c18 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$D/minio.env"
-chmod 600 "$D/minio.env"
-. "$D/minio.env"
-d run -d --name whext-minio --network whext-net --ip 172.30.86.5 --memory 512m --env-file "$D/minio.env" \
-  --tmpfs /data:rw,uid=65532,gid=65532,size=2g cgr.dev/chainguard/minio:latest server /data >/dev/null
-sleep 3
-d run --rm --network whext-net -e K="$MINIO_ROOT_USER" -e P="$MINIO_ROOT_PASSWORD" --entrypoint bash $IMG -c \
-  'curl -s -o /dev/null -w "create bucket http=%{http_code}\n" --aws-sigv4 "aws:amz:us-east-1:s3" --user "$K:$P" -X PUT http://172.30.86.5:9000/whext'
+# Throwaway S3 keys for this run only. They stay in this file and are never printed.
+S3_KEY=whext$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')
+S3_SECRET=$(head -c18 /dev/urandom | od -An -tx1 | tr -d ' \n')
+(umask 077; printf 'storage.awsAccessKey=%s\nstorage.awsSecretKey=%s\n' "$S3_KEY" "$S3_SECRET" > "$D/s3.env")
+d run -d --name whext-s3 --network whext-net --ip 172.30.86.5 --memory 768m -e JAVA_XMX=256m --env-file "$D/s3.env" $S3_IMAGE >/dev/null
+# The FE does not create the bucket. Retried until the object store answers.
+d run --rm --network whext-net -e K="$S3_KEY" -e P="$S3_SECRET" --entrypoint bash $IMG -c \
+  'curl -sS -f -o /dev/null -w "create bucket http=%{http_code}\n" --retry 60 --retry-delay 1 --retry-connrefused --aws-sigv4 "aws:amz:us-east-1:s3" --user "$K:$P" -X PUT http://172.30.86.5:9000/whext'
 # configs come from the image itself
 d run --rm --entrypoint cat $IMG /data/deploy/starrocks/fe/conf/fe.conf > "$D/fe.conf"
 d run --rm --entrypoint cat $IMG /data/deploy/starrocks/be/conf/cn.conf > "$D/cn.conf"
@@ -45,11 +45,11 @@ done
 d start whext-fe whext-cn-default whext-cn-research >/dev/null
 for n in $(seq 1 60); do d exec whext-fe mysql -h127.0.0.1 -P9030 -uroot -e 'show frontends' >/dev/null 2>&1 && break; sleep 3; done
 d exec whext-fe bash -c 'grep -h "warehouse_extension loaded" /data/deploy/starrocks/fe/log/fe.log | sed "s/.*warehouse_extension loaded/extension loaded/" | cut -c1-220'
-# storage volume: the statement carries the throwaway MinIO keys, so it is not echoed
+# storage volume: the statement carries the throwaway S3 keys, so it is not echoed
 d exec -i whext-fe mysql -h127.0.0.1 -P9030 -uroot --force <<SQL
 CREATE STORAGE VOLUME test_volume TYPE = S3 LOCATIONS = ("s3://whext/data/")
 PROPERTIES ("enabled" = "true", "aws.s3.region" = "us-east-1", "aws.s3.endpoint" = "http://172.30.86.5:9000",
- "aws.s3.access_key" = "$MINIO_ROOT_USER", "aws.s3.secret_key" = "$MINIO_ROOT_PASSWORD",
+ "aws.s3.access_key" = "$S3_KEY", "aws.s3.secret_key" = "$S3_SECRET",
  "aws.s3.use_instance_profile" = "false", "aws.s3.use_aws_sdk_default_behavior" = "false", "aws.s3.enable_path_style_access" = "true");
 SET test_volume AS DEFAULT STORAGE VOLUME;
 CREATE WAREHOUSE research COMMENT 'ad hoc research';

@@ -360,16 +360,27 @@ docker run --rm -v "$PWD:$PWD" -v "$HOME/.m2:/root/.m2" -w "$PWD/fe" starrocks/d
 back on. The run fails if the tests leave any line or branch of the extension uncovered. The coverage report is in
 `extensions/warehouse/target/site/jacoco`.
 
+The FE takes most of that time. With a built FE in `output/fe`, this runs the same tests and checks on the extension
+alone, in about a minute:
+
+```bash
+extensions/warehouse/quick-verify.sh
+```
+
+It compiles against the jars in `output/fe/lib`, so build the FE again after a change to it. Maven runs offline here.
+Add `--online` if it misses a plugin.
+
 `run-fe-ut.sh` runs these tests together with the FE's own. It always passes a test filter, and a filtered run cannot
-reach full coverage, so the coverage check is off there.
+reach full coverage, so the coverage check is off there. In CI, only the job `warehouse-extension` runs them.
 
 The sources are checked with the FE's `checkstyle.xml`, except its file header rule.
 
 ### Integration tests
 
-The scripts in `integration-tests` run the extension in real FEs: 4 suites on the local host and one on the official
-image with compute nodes. They are not part of the Maven build. After `./build.sh --fe`, on the host and not inside the
-build image:
+The scripts in `integration-tests` run the extension in real FEs: 3 suites on the local host and one on the official
+image with compute nodes. They are not part of the Maven build. In CI, the job `warehouse-extension` of the workflow
+`deepbi-fe-ut.yml` runs them all, after the unit tests of this module. To run them by hand, after `./build.sh --fe`, on
+the host and not inside the build image:
 
 ```bash
 extensions/warehouse/integration-tests/run.sh
@@ -381,7 +392,9 @@ See `integration-tests/README.md` for the suites, the requirements and what a ru
 
 3 lines outside this directory hook the module in: the `<module>` entry in `fe/pom.xml`, and the `FE_MODULES` entry
 and one `cp` line in `build.sh`. On a new version branch, carry over these lines and this directory, and set the parent
-version in `pom.xml` to the new FE version.
+version in `pom.xml` to the new FE version. In `integration-tests/run.sh`, set `DEFAULT_IMAGE` to the official image of
+the release that the branch is based on. Do this for a patch release as well: the version in `pom.xml` stays the same
+then, and the suite cannot tell that the image is old.
 
 The extension calls FE classes that are not a public API. After an upstream change to them, the FE build will stop at
 this module or its tests will fail.

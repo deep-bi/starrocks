@@ -48,10 +48,10 @@ nsx() { local i=$1; shift; nsenter -t "$(cat "$H/ns$i.pid")" -U -n --preserve-cr
 # ---------------------------------------------------------------- SQL
 
 # sql <fe> <statement>...: runs the statements on one connection and prints each result as TSV.
-# An error prints as "ERROR <code>: <message>". WAIT=<seconds> retries the connection, SQLUSER picks the user.
+# An error prints as "ERROR <code>: <message>". WAIT=<seconds> retries the connection.
 sql() {
   local i=$1; shift
-  nsx 0 "$JAVA_HOME/bin/java" -Dwait=${WAIT:-0} -Duser=${SQLUSER:-root} -cp "$JDBC_JAR" "$LIB_DIR/Sql.java" \
+  nsx 0 "$JAVA_HOME/bin/java" -Dwait=${WAIT:-0} -cp "$JDBC_JAR" "$LIB_DIR/Sql.java" \
     10.86.0.$i 9030 "$@" 2>&1 | grep -v '^SLF4J\|^WARNING\|^\[ WARN\]'
 }
 
@@ -101,12 +101,13 @@ fe_up()    { ! WAIT=${2:-150} sql $1 "SHOW FRONTENDS" | grep -q 'CONNECT FAILED'
 start_clean() { local i=$1; shift; fe_alive $i || rm -f "$H/fe$i/bin/fe.pid"; fe_start $i "$@"; }
 restart()     { fe_stop $1; sleep 2; start_clean $1; fe_wait $1; }
 
-# True when the FE wrote its pid file and that process is gone.
-fe_exited() { local p=$(fe_pid $1); [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; }
+# True when no process runs from this FE home. The pid file cannot tell: an FE that exits by itself deletes it.
+# The path of the GC log is on the command line of every FE.
+fe_exited() { local all; all=$(ps -ewwo args=) && [[ $all != *"$H/fe$1/log/fe.gc.log"* ]]; }
 
 # start_all <fe>...: starts the FEs at the same time and waits until each accepts SQL connections.
 # When all FEs of a cluster start together, one can be elected leader and lose the election again a moment
-# later. A stock FE exits in that case: StarMgr gives up in onBecomeLeader. In production a process supervisor
+# later. The FE exits in that case: StarMgr gives up in onBecomeLeader. In production a process supervisor
 # starts it again, so this does the same, once, and says so.
 start_all() {
   local i n again
@@ -158,26 +159,53 @@ stop_all() {
 leader()   { sql $1 "SHOW FRONTENDS" | awk -F'\t' '$8=="LEADER"{print $3}' | sed 's/10.86.0.//'; }
 # names <fe>: "name(properties) " for every warehouse the FE lists, in the FE's order
 names()    { sql $1 "SHOW WAREHOUSES" | awk -F'\t' 'NR>2 && $2!="" && $1 ~ /^[0-9]+$/ {printf "%s(%s) ", $2, $13}'; }
-newest_image() { ls "$H/fe$1/meta/image/v2/" 2>/dev/null | grep '^image\.[0-9]' | sort -V | tail -1; }
+# wait_leader <fe to ask> [fe]: prints the number of the leader. Waits up to 80 s for one, other than the given FE.
+wait_leader() {
+  local n l
+  for n in $(seq 1 40); do
+    l=$(leader $1)
+    [ -n "$l" ] && [ "$l" != "${2:-}" ] && { echo "$l"; return 0; }
+    sleep 2
+  done
+  return 1
+}
+# newest_image <fe>: the name of its newest complete image. One that is still being copied ends in ".part".
+newest_image() { ls "$H/fe$1/meta/image/v2/" 2>/dev/null | grep '^image\.[0-9]*$' | sort -V | tail -1; }
 # labels_in_image <fe>: how many extension warehouses the FE's newest image holds
 labels_in_image() {
   local f=$H/fe$1/meta/image/v2/$(newest_image $1)
   [ -f "$f" ] && grep -a -F -o "$LABEL" "$f" | wc -l || echo "no-image"
 }
-# checkpoint <fe to ask> <fe to watch>: asks for an image and waits until the watched FE has a new one
+# same_image: "yes" when the newest images of the three FEs are identical
+same_image() {
+  local i sums
+  sums=$(for i in 1 2 3; do md5sum < "$H/fe$i/meta/image/v2/$(newest_image $i)" || echo "none on fe$i"; done 2>/dev/null)
+  [ "$(echo "$sums" | sort -u | wc -l)" = 1 ] && echo yes || echo "$sums"
+}
+# checkpoint <fe to ask> <fe to watch>: asks for an image and waits until the watched FE has a new one.
+# That can be an image the FE began before the last statement. The one that has it follows a minute later, so a
+# check of what an image holds waits up to 150 s.
 checkpoint() {
   local n before=$(newest_image $2)
   sql $1 "ALTER SYSTEM CREATE IMAGE" >/dev/null
   for n in $(seq 1 50); do [ "$(newest_image $2)" != "$before" ] && return 0; sleep 3; done
   return 1
 }
-# The part of fe.log written since the FE's last start.
-log_since_start() {
-  local log=$H/fe$1/log/fe.log
-  local from=$(grep -n 'start to load extensions' "$log" | tail -1 | cut -d: -f1)
-  tail -n +"${from:-1}" "$log"
+# fe_log <fe>: its whole log, oldest line first. The FE starts a new fe.log at midnight and keeps the old one as
+# fe.log.<date>-<n>.
+fe_log() {
+  local f
+  { ls "$H/fe$1/log" | grep '^fe\.log\.' | sort -V; echo fe.log; } | while read -r f; do cat "$H/fe$1/log/$f"; done
 }
-# count_since_start <fe> <pattern>: number of matching lines since the FE's last start
-count_since_start() { log_since_start $1 | grep -c -- "$2"; }
+# The part of the log written since the FE's last start. Fails when the log does not show a start.
+log_since_start() {
+  fe_log $1 | awk '/start to load extensions/ {n = 0; found = 1} found {line[n++] = $0}
+    END {for (i = 0; i < n; i++) print line[i]; exit !found}'
+}
+# count_since_start <fe> <pattern>: number of matching lines since the FE's last start, or "no-start"
+count_since_start() {
+  log_since_start $1 >/dev/null || { echo "no-start"; return; }
+  log_since_start $1 | grep -c -- "$2"
+}
 # lines_since_start <fe> <pattern>: the matching lines themselves
 lines_since_start() { log_since_start $1 | grep -- "$2"; }

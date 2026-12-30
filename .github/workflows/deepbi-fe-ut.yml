@@ -12,11 +12,17 @@ on:
       # other inputs of the test run
       - 'gensrc/**'
       - 'env.sh'
+      - 'build.sh'
       - 'run-fe-ut.sh'
       - 'run-java-exts-ut.sh'
+      - 'bin/*_fe.sh'
+      - 'bin/common.sh'
+      - 'conf/fe.conf'
+      - '.github/actions/setup-thrift/**'
       - '.github/maven-settings.xml'
       - '.github/workflows/deepbi-fe-ut.yml'
       - '.github/scripts/check_ut_reports.py'
+      - '.github/scripts/rerun_failed_tests.py'
       - '.github/scripts/ut_report.py'
 
 permissions:
@@ -28,24 +34,57 @@ concurrency:
   group: deepbi-fe-ut-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
+env:
+  MAVEN_OPTS: -Xmx2g
+  # Maven Central gets a single attempt per request: on an error, HTTP 429 included, Maven asks Google's copy
+  # of Central (.github/maven-settings.xml) at once instead of retrying Central three times over 30 s.
+  # Property names of Maven Resolver 1 (Maven 3.9) and 2 (Maven 3.10). Other repositories keep three retries.
+  MAVEN_ARGS: >-
+    --batch-mode --no-transfer-progress --fail-at-end
+    -Daether.connector.http.retryHandler.count.central=0
+    -Daether.transport.http.retryHandler.count.central=0
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  # Tells fe-ut whether a pull request changes only extensions/. A dispatched or called run always runs every job.
+  changes-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      extensions-only: ${{ steps.files.outputs.extensions-only }}
+    steps:
+      # The two newest commits, and of the files only .github: git needs no file contents to list the changed names
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .github
+
+      - name: List changed files
+        id: files
+        if: github.event_name == 'pull_request'
+        run: |
+          # HEAD merges the pull request into its base branch, and HEAD^1 is that base. --no-renames lists a moved
+          # file under both of its names.
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          if [[ -n "$files" ]] && ! grep -qv '^extensions/' <<< "$files"; then
+            echo "extensions-only=true" >> "$GITHUB_OUTPUT"
+            echo "Only extensions/ changed. The FE does not depend on it, so the job fe-ut is skipped." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   fe-ut:
+    needs: changes-check
+    # Skipped only on a clear answer: when the job above fails, the FE tests run
+    if: ${{ !cancelled() && needs.changes-check.outputs.extensions-only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-    defaults:
-      run:
-        shell: bash
     env:
-      MAVEN_OPTS: -Xmx2g
-      # Maven Central gets a single attempt per request: on an error, HTTP 429 included, Maven asks Google's copy
-      # of Central (.github/maven-settings.xml) at once instead of retrying Central three times over 30 s.
-      # Property names of Maven Resolver 1 (Maven 3.9) and 2 (Maven 3.10). Other repositories keep three retries.
-      MAVEN_ARGS: >-
-        --batch-mode --no-transfer-progress --fail-at-end
-        -Daether.connector.http.retryHandler.count.central=0
-        -Daether.transport.http.retryHandler.count.central=0
-      THRIFT_VERSION: 0.24.0
-      THRIFT_SHA256: e0fa5839a4c5c1d631b0931cf2c554ebbfa4e2fee3a9fb3ffd4f82ce4396c6e4
       # On runners hosted on AWS the AWS SDK finds a region by itself, and tests that expect none fail.
       # The test steps also unset AWS_REGION and AWS_DEFAULT_REGION.
       AWS_EC2_METADATA_DISABLED: 'true'
@@ -73,63 +112,11 @@ jobs:
           restore-keys: |
             ut-maven-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Check Thrift version
-        run: |
-          version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("fe/pom.xml").findtext("{*}properties/{*}thrift.version"))')
-          if [[ "$version" != "$THRIFT_VERSION" ]]; then
-            echo "::error::Update the workflow Thrift version and checksum to match fe/pom.xml ($version)."
-            exit 1
-          fi
-          echo "THRIFT=$RUNNER_TEMP/thrift/bin/thrift" >> "$GITHUB_ENV"
-
-      - name: Cache Thrift compiler
-        id: thrift-cache
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/thrift
-          key: ut-thrift-ubuntu-24.04-${{ runner.arch }}-${{ env.THRIFT_VERSION }}-${{ env.THRIFT_SHA256 }}
-
-      - name: Build Thrift compiler
-        if: steps.thrift-cache.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y bison flex libboost-dev
-          archive="$RUNNER_TEMP/thrift-$THRIFT_VERSION.tar.gz"
-          curl --fail --location --retry 3 \
-            "https://archive.apache.org/dist/thrift/$THRIFT_VERSION/thrift-$THRIFT_VERSION.tar.gz" \
-            --output "$archive"
-          echo "$THRIFT_SHA256  $archive" | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP"
-          cmake -S "$RUNNER_TEMP/thrift-$THRIFT_VERSION" -B "$RUNNER_TEMP/thrift-build" \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/thrift" \
-            -DBUILD_COMPILER=ON -DBUILD_LIBRARIES=OFF -DBUILD_TESTING=OFF -DBUILD_TUTORIALS=OFF
-          cmake --build "$RUNNER_TEMP/thrift-build" --parallel 2
-          cmake --install "$RUNNER_TEMP/thrift-build"
-
-      # Runs first, on a fresh checkout: when FE tests fail, the FE run skips this module and leaves
-      # fe-core's classes instrumented by JaCoCo.
-      - name: Run warehouse extension unit tests
-        id: warehouse-tests
-        timeout-minutes: 60
-        working-directory: fe
-        env:
-          # fe-core runs its code generators with $PYTHON, or python when unset. run-fe-ut.sh sets it in env.sh.
-          PYTHON: python3
-        run: |
-          unset AWS_REGION AWS_DEFAULT_REGION
-          mvn verify -pl ../extensions/warehouse -am -DskipTests -Dwarehouse.ext.skipTests=false 2>&1 \
-            | tee "$RUNNER_TEMP/warehouse-ut.log"
-
-      - name: Validate warehouse extension test reports
-        if: ${{ !cancelled() && steps.warehouse-tests.outcome != 'skipped' }}
-        run: |
-          python3 .github/scripts/check_ut_reports.py --label 'Warehouse extension' \
-            --pattern 'extensions/warehouse/target/surefire-reports/TEST-*.xml' \
-            --output ut-reports/warehouse-summary.json
+      - name: Set up Thrift
+        uses: ./.github/actions/setup-thrift
 
       - name: Run FE unit tests
         id: fe-tests
-        if: ${{ !cancelled() && (steps.warehouse-tests.outcome == 'success' || steps.warehouse-tests.outcome == 'failure') }}
         timeout-minutes: 330
         run: |
           "$THRIFT" --version
@@ -138,7 +125,15 @@ jobs:
           free -h
           echo "AWS variables: $(env | grep -o '^AWS_[A-Z0-9_]*' | sort | tr '\n' ' ')"
           unset AWS_REGION AWS_DEFAULT_REGION
+          # The job warehouse-extension runs the tests of that module.
+          # A failed test does not end the Maven run: Maven would skip every module after it, and those tests would
+          # never run. The script below reads the reports and fails this step.
+          export MAVEN_ARGS="$MAVEN_ARGS -Dwarehouse.ext.skipTests=true -Dmaven.test.failure.ignore=true"
           ./run-fe-ut.sh -j 2 2>&1 | tee "$RUNNER_TEMP/fe-ut.log"
+          # A second run in new JVMs, one class at a time. Surefire's own rerun stays in the JVM of the failed test,
+          # with the singletons that the test left behind.
+          python3 .github/scripts/rerun_failed_tests.py --max-classes 5 --log "$RUNNER_TEMP/fe-ut.log" \
+            --first-run ut-reports/first-run -- ./run-fe-ut.sh -j 1 --test 2>&1 | tee "$RUNNER_TEMP/fe-ut-rerun.log"
 
       - name: Run Java-extension unit tests
         id: java-tests
@@ -164,13 +159,13 @@ jobs:
         if: ${{ !cancelled() && steps.fe-tests.outcome != 'skipped' }}
         continue-on-error: true
         env:
-          WAREHOUSE_TESTS: ${{ steps.warehouse-tests.outcome }}
           FE_TESTS: ${{ steps.fe-tests.outcome }}
           JAVA_TESTS: ${{ steps.java-tests.outcome }}
         run: |
-          python3 .github/scripts/ut_report.py --step "Warehouse extension unit tests=$WAREHOUSE_TESTS" \
+          python3 .github/scripts/ut_report.py \
             --step "FE unit tests=$FE_TESTS" --step "Java-extension unit tests=$JAVA_TESTS" \
-            --log "$RUNNER_TEMP/warehouse-ut.log" --log "$RUNNER_TEMP/fe-ut.log" --log "$RUNNER_TEMP/java-ut.log"
+            --log "$RUNNER_TEMP/fe-ut.log" --log "$RUNNER_TEMP/fe-ut-rerun.log" --log "$RUNNER_TEMP/java-ut.log" \
+            --first-run ut-reports/first-run
 
       - name: Upload FE test reports
         if: always()
@@ -179,15 +174,131 @@ jobs:
           name: fe-ut-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ut-reports/*-summary.json
+            ut-reports/first-run/**
             fe/**/target/surefire-reports/*.xml
             fe/**/target/surefire-reports/*.txt
             fe/**/target/surefire-reports/*.dump*
             java-extensions/**/target/surefire-reports/*.xml
             java-extensions/**/target/surefire-reports/*.txt
             java-extensions/**/target/surefire-reports/*.dump*
-            extensions/**/target/surefire-reports/*.xml
-            extensions/**/target/surefire-reports/*.txt
-            extensions/**/target/surefire-reports/*.dump*
           if-no-files-found: warn
           retention-days: 3
           compression-level: 9
+
+  # Builds the FE, then tests the warehouse extension against it: its unit tests, and the suites that run it in real
+  # FEs, with compute nodes from the official image and an S3 store.
+  # See extensions/warehouse/integration-tests/README.md.
+  warehouse-extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Use the CI Maven settings
+        run: install -D -m 0644 .github/maven-settings.xml ~/.m2/settings.xml
+
+      # Restored only. This job downloads fewer dependencies than fe-ut, and a cache saved under the shared key
+      # would lack the rest for every later run.
+      - name: Restore Maven dependencies
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.m2/repository
+          key: ut-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fe/**/pom.xml', 'java-extensions/**/pom.xml') }}
+          restore-keys: |
+            ut-maven-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Set up Thrift
+        uses: ./.github/actions/setup-thrift
+
+      - name: Build the FE
+        id: build
+        timeout-minutes: 30
+        env:
+          STARROCKS_THIRDPARTY: ${{ runner.temp }}/thirdparty
+        run: |
+          # build.sh wants protoc and the C++ libraries of the BE, and builds the libraries when this one is
+          # missing. The FE needs neither, so an empty file stands in for the libraries.
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y protobuf-compiler
+          mkdir -p "$STARROCKS_THIRDPARTY/installed/bin" "$STARROCKS_THIRDPARTY/installed/llvm/lib"
+          touch "$STARROCKS_THIRDPARTY/installed/llvm/lib/libLLVMInstCombine.a"
+          ln -s "$THRIFT" "$STARROCKS_THIRDPARTY/installed/bin/thrift"
+          ./build.sh --fe 2>&1 | tee "$RUNNER_TEMP/fe-build.log"
+
+      # Each FE of a host suite runs in a network namespace of its own. Ubuntu 24.04 keeps users other than root
+      # from creating them; this lifts that on the runner, which is discarded after the job.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # Compiles and tests this module alone, against the FE built above. Fails as well when a line or branch of the
+      # extension is not covered. --online: the Maven cache may lack the plugin that installs the FE jars.
+      - name: Run warehouse extension unit tests
+        id: unit-tests
+        timeout-minutes: 20
+        run: extensions/warehouse/quick-verify.sh --online 2>&1 | tee "$RUNNER_TEMP/warehouse-ut.log"
+
+      - name: Validate warehouse extension test reports
+        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
+        run: |
+          python3 .github/scripts/check_ut_reports.py --label 'Warehouse extension' \
+            --pattern 'extensions/warehouse/target/surefire-reports/TEST-*.xml' \
+            --output ut-reports/warehouse-summary.json
+
+      # Runs even when a unit test failed, so that one run shows both results. --jar: the unit test step builds the
+      # jar again, and the suites are to test the one that build.sh packaged.
+      - name: Run warehouse extension suites
+        id: suites
+        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
+        timeout-minutes: 60
+        run: |
+          extensions/warehouse/integration-tests/run.sh --jar output/fe/lib/starrocks-warehouse-ext.jar \
+            --work "$RUNNER_TEMP/warehouse-suites" all 2>&1 | tee "$RUNNER_TEMP/warehouse-suites.log"
+
+      # The build compiles the extension and checks its style, so the report covers it as well
+      - name: Write test report
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        continue-on-error: true
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          UNIT_TESTS: ${{ steps.unit-tests.outcome }}
+          SUITES: ${{ steps.suites.outcome }}
+        run: |
+          python3 .github/scripts/ut_report.py --roots extensions \
+            --step "FE build=$BUILD" --step "Warehouse extension unit tests=$UNIT_TESTS" \
+            --log "$RUNNER_TEMP/fe-build.log" --log "$RUNNER_TEMP/warehouse-ut.log"
+          log="$RUNNER_TEMP/warehouse-suites.log"
+          [ -f "$log" ] || exit 0
+          {
+            echo "### Warehouse extension suites"
+            echo
+            echo "Suites: **$SUITES**."
+            echo '```'
+            sed -n '/^##### summary$/,$p' "$log" | sed 1d
+            grep -A 1 -E '^(FAIL|run\.sh:)' "$log" | head -n 200 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test reports and FE logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: warehouse-extension-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ut-reports/*-summary.json
+            extensions/warehouse/target/surefire-reports/*.xml
+            extensions/warehouse/target/surefire-reports/*.txt
+            extensions/warehouse/target/surefire-reports/*.dump*
+            ${{ runner.temp }}/warehouse-suites/*/suite.log
+            ${{ runner.temp }}/warehouse-suites/*/fe.log
+            ${{ runner.temp }}/warehouse-suites/*/fe*/log/fe*.log
+            ${{ runner.temp }}/warehouse-suites/*/fe*/log/fe.log.*
+            ${{ runner.temp }}/warehouse-suites/*/fe*/log/fe.out
+          if-no-files-found: warn
+          retention-days: 3

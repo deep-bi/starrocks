@@ -23,7 +23,7 @@ public class Sql {
         String host = args[0];
         String port = args[1];
         int waitSeconds = Integer.parseInt(System.getProperty("wait", "0"));
-        String url = "jdbc:mariadb://" + host + ":" + port + "/?user=" + System.getProperty("user", "root") + "&connectTimeout=3000";
+        String url = "jdbc:mariadb://" + host + ":" + port + "/?user=root&connectTimeout=3000";
         Connection conn = null;
         long deadline = System.currentTimeMillis() + waitSeconds * 1000L;
         while (true) {

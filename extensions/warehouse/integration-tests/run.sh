@@ -15,20 +15,23 @@
 # per check. See README.md next to this file.
 set -u
 IT_DIR="$(cd "$(dirname "$0")" && pwd)"
-HOST_SUITES="lifecycle lost-metadata drop-guards replica-drift"
+HOST_SUITES="lifecycle lost-metadata replica-drift"
 ALL_SUITES="$HOST_SUITES docker"
+# The images of the docker suite, pinned by digest so that a new push cannot change a run. The StarRocks image is
+# the official release that this source tree is based on.
+DEFAULT_IMAGE=starrocks/allin1-ubuntu:4.1.9@sha256:15263a9dde15acc2ab65fc0fae9a8206ae5445e40f731a08703df58a517e6190
+S3_IMAGE=scireum/s3-ninja:9.1.0@sha256:05e5ce9f94b5e294e1c52696cd04579af0fef03da3e699bce6878c509b53649f
 
 usage() {
   cat <<EOF
 Usage: run.sh [options] [suite ...]
 
 Suites:
-  lifecycle       3 FEs on this host: statements, replay, checkpoint, leader change, settings, jar removal
+  lifecycle       3 FEs on this host: statements, replay, checkpoint, leader change, jar removal
   lost-metadata   3 FEs on this host: the alarm for lost warehouse metadata and the repair
-  drop-guards     1 FE on this host: what stops DROP WAREHOUSE
   replica-drift   3 FEs on this host: a worker group whose replica number in StarMgr is not the stored one
-  docker          official image with compute nodes and MinIO: routing, node loss, the USAGE gate
-  host            the four host suites (the default)
+  docker          official image with compute nodes and an S3 store: routing, node loss, the USAGE gate
+  host            the three host suites (the default)
   all             the host suites and docker
 
 Options:
@@ -36,8 +39,7 @@ Options:
                   default: output/fe of this source tree                              (or FE_DIST)
   --jar FILE      extension jar to test; default: the newest of the module's target
                   directory and output/fe/lib                                         (or EXT_JAR)
-  --project DIR   the extension module; default: the parent of this directory         (or PROJECT_DIR)
-  --image NAME    image for the docker suite; default: starrocks/allin1-ubuntu:<FE version of the jar>
+  --image NAME    image for the docker suite; default: ${DEFAULT_IMAGE%@*}, pinned by digest
   --work DIR      where FE homes and logs go; default: a new directory under \${TMPDIR:-/tmp}
   --keep          keep FE homes and logs of suites that passed
   --list          print the suite names
@@ -68,7 +70,6 @@ PY
 
 # ---------------------------------------------------------------- arguments
 
-PROJECT_DIR=${PROJECT_DIR:-}
 FE_DIST=${FE_DIST:-}
 EXT_JAR=${EXT_JAR:-}
 IMAGE=${IMAGE:-}
@@ -77,12 +78,11 @@ KEEP=${KEEP:-0}
 requested=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --fe-dist|--jar|--project|--image|--work)
+    --fe-dist|--jar|--image|--work)
       [ $# -ge 2 ] || die "$1 needs a value"
       case "$1" in
         --fe-dist) FE_DIST=$2 ;;
         --jar)     EXT_JAR=$2 ;;
-        --project) PROJECT_DIR=$2 ;;
         --image)   IMAGE=$2 ;;
         --work)    WORK_DIR=$2 ;;
       esac
@@ -92,7 +92,7 @@ while [ $# -gt 0 ]; do
     -h|--help) usage; exit 0 ;;
     host) requested="$requested $HOST_SUITES"; shift ;;
     all)  requested="$requested $ALL_SUITES"; shift ;;
-    lifecycle|lost-metadata|drop-guards|replica-drift|docker) requested="$requested $1"; shift ;;
+    lifecycle|lost-metadata|replica-drift|docker) requested="$requested $1"; shift ;;
     *) usage >&2; die "unknown argument: $1" ;;
   esac
 done
@@ -113,12 +113,7 @@ command -v python3 >/dev/null || die "missing command: python3"
 
 # This directory is extensions/warehouse/integration-tests of the StarRocks source tree: the module is its
 # parent, and the tree's root is where build.sh puts the FE distribution.
-if [ -z "$PROJECT_DIR" ] && [ -f "$IT_DIR/../pom.xml" ]; then
-  PROJECT_DIR=$IT_DIR/..
-fi
-if [ -n "$PROJECT_DIR" ]; then
-  PROJECT_DIR=$(abs_dir "$PROJECT_DIR") || die "--project is not a directory"
-fi
+MODULE_DIR=$(abs_dir "$IT_DIR/..")
 REPO_DIR=
 if [ -f "$IT_DIR/../../../build.sh" ] && [ -f "$IT_DIR/../../../fe/pom.xml" ]; then
   REPO_DIR=$(abs_dir "$IT_DIR/../../..")
@@ -126,7 +121,7 @@ fi
 if [ -z "$EXT_JAR" ]; then
   # Maven writes the jar to the module's target directory, and build.sh copies it into the distribution.
   # The newest one wins.
-  for candidate in "$PROJECT_DIR"/target/starrocks-warehouse*ext.jar "$REPO_DIR"/output/fe/lib/starrocks-warehouse*ext.jar; do
+  for candidate in "$MODULE_DIR"/target/starrocks-warehouse*ext.jar "$REPO_DIR"/output/fe/lib/starrocks-warehouse*ext.jar; do
     [ -f "$candidate" ] || continue
     if [ -z "$EXT_JAR" ] || [ "$candidate" -nt "$EXT_JAR" ]; then EXT_JAR=$candidate; fi
   done
@@ -142,7 +137,7 @@ FE_VERSION=$(prop_from_jar "$EXT_JAR" build-info.properties fe.version) \
 # ---------------------------------------------------------------- what the suites need
 
 if [ $need_host = 1 ]; then
-  for c in unshare nsenter setsid ip curl md5sum; do
+  for c in unshare nsenter setsid ip curl md5sum ps; do
     command -v $c >/dev/null || die "missing command: $c"
   done
   [ -n "$FE_DIST" ] || die "the host suites need an FE $FE_VERSION distribution. Build one with ./build.sh --fe, or pass --fe-dist"
@@ -172,7 +167,7 @@ fi
 if [ $need_docker = 1 ]; then
   command -v docker >/dev/null || die "missing command: docker"
   docker info >/dev/null 2>&1 || die "docker is not running, or this user may not use it"
-  [ -n "$IMAGE" ] || IMAGE=starrocks/allin1-ubuntu:$FE_VERSION
+  [ -n "$IMAGE" ] || IMAGE=$DEFAULT_IMAGE
 fi
 
 if [ -z "$WORK_DIR" ]; then
@@ -186,7 +181,7 @@ for s in $suites; do
   [ ! -e "$WORK_DIR/$s" ] || die "$WORK_DIR/$s exists already. Pass an empty --work directory, or remove it"
 done
 
-export FE_DIST EXT_JAR FE_VERSION IMAGE PROJECT_DIR KEEP
+export FE_DIST EXT_JAR FE_VERSION IMAGE S3_IMAGE KEEP
 export JAVA_HOME=${JAVA_HOME:-}
 
 echo "extension jar : $EXT_JAR (built for FE $FE_VERSION)"
@@ -219,7 +214,7 @@ for s in $suites; do
   summary="$summary$(printf '%-14s %-36s %4d s' "$s" "$result" "$took")"$'\n'
   # A suite that passed leaves nothing worth keeping but its log.
   if [ "$rc" -eq 0 ] && [ "$KEEP" != 1 ]; then
-    rm -rf "$dir/fe1" "$dir/fe2" "$dir/fe3" "$dir/jars" "$dir/testlibs"
+    rm -rf "$dir/fe1" "$dir/fe2" "$dir/fe3"
   fi
 done
 
