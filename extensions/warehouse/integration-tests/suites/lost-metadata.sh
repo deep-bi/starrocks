@@ -36,9 +36,10 @@ fe_up 1 || abort "fe1 did not start" "$(tail -20 "$H/fe1/log/fe.out" 2>/dev/null
 sql 1 "CREATE WAREHOUSE research COMMENT 'ad hoc research'" "CREATE WAREHOUSE etl PROPERTIES ('replica_number' = '2')" \
   "ALTER SYSTEM ADD COMPUTE NODE '10.86.0.51:9050' INTO WAREHOUSE research" "ALTER SYSTEM ADD COMPUTE NODE '10.86.0.52:9050' INTO WAREHOUSE etl" \
   "ALTER SYSTEM ADD COMPUTE NODE '10.86.0.50:9050'" "ALTER SYSTEM ADD FOLLOWER '10.86.0.2:9010'" "ALTER SYSTEM ADD FOLLOWER '10.86.0.3:9010'" >/dev/null
-start_clean 2 --helper 10.86.0.1:9010; start_clean 3 --helper 10.86.0.1:9010; fe_wait 2; fe_wait 3; sleep 5
-HEALTHY=$(names 1)
-expect "three FEs agree on the warehouses" "$HEALTHY" "$(names 2)$(names 3)"
+start_clean 2 --helper 10.86.0.1:9010; start_clean 3 --helper 10.86.0.1:9010; fe_wait 2; fe_wait 3
+HEALTHY="default_warehouse() research(replica_number=1) etl(replica_number=2) "
+all_names() { echo "$(names 1)| $(names 2)| $(names 3)"; }
+same_soon 60 "three FEs agree on the warehouses" "$HEALTHY| $HEALTHY| $HEALTHY" all_names
 for i in 1 2 3; do wait_metric $i 0 100 && ok "fe$i publishes the gauge, value 0" || bad "fe$i gauge" "$(metric $i)"; done
 # No compute node runs in this suite, so all of them are registered and none is alive.
 NODE_GAUGES="default_warehouse alive=0 default_warehouse nodes=1 etl alive=0 etl nodes=1 research alive=0 research nodes=1 "
@@ -52,7 +53,7 @@ expect "the gauge has a description on the metrics endpoint" "warehouse metadata
 
 section "fe3 loses the jar and writes the checkpoint"
 fe_stop 3; sleep 2; rm -f "$H/fe3/lib/$EXTJAR_NAME"; start_clean 3; fe_wait 3
-expect "fe3 without the jar shows only the default warehouse" "default_warehouse() " "$(names 3)"
+same "fe3 without the jar shows only the default warehouse" "default_warehouse() " "$(names 3)"
 POISONED=no
 for t in 1 2 3 4 5 6 7 8; do
   before=$(newest_image 1)
@@ -65,14 +66,13 @@ for t in 1 2 3 4 5 6 7 8; do
   [ "$(labels_in_image 1)" = 0 ] && { POISONED=yes; break; }
 done
 [ "$POISONED" = yes ] && ok "the FE without the jar wrote an image with no warehouses" || bad "could not get fe3 to write the checkpoint in 8 tries"
-sleep 8
-expect "fe2 received that image" "0" "$(labels_in_image 2)"
-expect "the leader fe1 still lists the warehouses (memory only)" "$HEALTHY" "$(names 1)"
-expect "fe1 raises no alarm: its own view is intact" "0" "$(metric 1)"
+same_soon 150 "fe2 received that image" "0" labels_in_image 2
+same "the leader fe1 still lists the warehouses (memory only)" "$HEALTHY" "$(names 1)"
+same "fe1 raises no alarm: its own view is intact" "0" "$(metric 1)"
 
 section "fe2 restarts from that image"
 restart 2
-expect "fe2 lost the warehouses" "default_warehouse() " "$(names 2)"
+same "fe2 lost the warehouses" "default_warehouse() " "$(names 2)"
 wait_metric 2 2 100 && ok "fe2 gauge shows 2 orphaned nodes" || bad "fe2 gauge" "$(metric 2)"
 ALARM=$(lines_since_start 2 'Warehouse metadata is missing on this FE' | tail -1)
 expect "fe2 logs the alarm at ERROR level" " ERROR " "$ALARM"
@@ -89,17 +89,15 @@ section "repair from the FE that still has them"
 cp "$EXTJAR" "$H/fe3/lib/"; restart 3
 wait_metric 3 2 100 && ok "fe3, jar restored, also raises the alarm" || bad "fe3 gauge" "$(metric 3)"
 expect "ALTER with unchanged values on the leader" "OK" "$(sql 1 "ALTER WAREHOUSE research SET ('replica_number' = '1')" "ALTER WAREHOUSE etl SET ('replica_number' = '2')" | tail -1)"
-sleep 6
-expect "fe2 has the warehouses back" "$HEALTHY" "$(names 2)"
-expect "fe3 has the warehouses back" "$HEALTHY" "$(names 3)"
+same_soon 60 "fe2 has the warehouses back" "$HEALTHY" names 2
+same_soon 60 "fe3 has the warehouses back" "$HEALTHY" names 3
 wait_metric 2 0 100 && ok "fe2 gauge is back to 0" || bad "fe2 gauge after repair" "$(metric 2)"
 wait_metric 3 0 100 && ok "fe3 gauge is back to 0" || bad "fe3 gauge after repair" "$(metric 3)"
 expect "fe2 logs the all-clear" "Every node belongs to a known warehouse again" "$(lines_since_start 2 'Every node belongs' | tail -1)"
 checkpoint 1 1 && ok "checkpoint with the jar on every FE" || bad "checkpoint after repair did not finish"
-sleep 8
-for i in 1 2 3; do expect "fe$i image holds both warehouses again" "2" "$(labels_in_image $i)"; done
-restart 1; sleep 5
-expect "fe1, the last holder, restarts and still has them" "$HEALTHY" "$(names 1)"
-for i in 1 2 3; do expect "fe$i gauge is 0 at the end" "0" "$(wait_metric $i 0 100; metric $i)"; done
+for i in 1 2 3; do same_soon 150 "fe$i image holds both warehouses again" "2" labels_in_image $i; done
+restart 1
+same_soon 60 "fe1, the last holder, restarts and still has them" "$HEALTHY" names 1
+for i in 1 2 3; do same "fe$i gauge is 0 at the end" "0" "$(wait_metric $i 0 100; metric $i)"; done
 
 finish

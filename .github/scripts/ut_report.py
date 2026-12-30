@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a UT report to the job summary: step results, per-module counts, failed tests and Maven errors"""
+"""Write a UT report to the job summary: step results, per-module counts, failed and flaky tests, Maven errors"""
 
 import argparse
 import glob
@@ -35,6 +35,12 @@ def more(count, where):
     return [f"{count - LIMIT} more in {where}.", ""] if count > LIMIT else [""]
 
 
+def test_name(case):
+    # Surefire reports a failed @BeforeAll as a test without a name (version 3) or named like its class (version 2)
+    group, name = case.get("classname", ""), case.get("name", "")
+    return group if name in ("", group) else f"{group}.{name}"
+
+
 def read_report(path):
     root = ET.parse(path).getroot()
     if root.tag not in ("testsuite", "testsuites"):
@@ -45,7 +51,7 @@ def read_report(path):
     counts = dict(tests=len(cases), failures=0, errors=0, skipped=0)
     failed = []
     for case in cases:
-        test = f"{case.get('classname', '')}.{case.get('name', '')}"
+        test = test_name(case)
         for kind in ("failure", "error"):
             problem = case.find(kind)
             if problem is not None:
@@ -67,6 +73,45 @@ def read_report(path):
             failed.append(dict(test=root.get("name") or os.path.basename(path), result=f"suite {kind}",
                                message=f"{reported - actual} reported without a failing test case"))
     return counts, failed
+
+
+def outcomes(path):
+    """The result of each test in a report. With several results for one name, the worst counts."""
+    order = ("passed", "was skipped", "failed")
+    results = {}
+    for case in ET.parse(path).getroot().iter("testcase"):
+        if case.find("failure") is not None or case.find("error") is not None:
+            result = "failed"
+        elif case.find("skipped") is not None:
+            result = "was skipped"
+        else:
+            result = "passed"
+        test = test_name(case)
+        results[test] = max(result, results.get(test, result), key=order.index)
+    return results
+
+
+def second_run(first_run):
+    """The tests that failed in the first run, with their result in the second one as "again".
+
+    first_run keeps the reports of the classes that failed, under their old paths. The second run wrote new ones there.
+    """
+    results = []
+    for path in sorted(glob.glob(f"{first_run}/**/TEST-*.xml", recursive=True)):
+        _, failed = read_report(path)
+        try:
+            again = outcomes(os.path.relpath(path, first_run))
+        except (ET.ParseError, OSError):
+            again = {}
+        group = os.path.basename(path)[len("TEST-"):-len(".xml")]
+        for item in failed:
+            if item["test"] == group and group not in again:
+                # The class failed before or after its tests: all of them have to do
+                result = "failed" if "failed" in again.values() else "passed" if "passed" in again.values() else None
+            else:
+                result = again.get(item["test"])
+            results.append(dict(item, again=result or "did not run"))
+    return results
 
 
 def maven_errors(paths, workspace):
@@ -99,6 +144,8 @@ def main():
     parser.add_argument("--log", action="append", default=[], help="a build log to scan for Maven errors")
     parser.add_argument("--roots", nargs="+", default=["fe", "extensions", "java-extensions"],
                         help="directories searched for surefire reports")
+    parser.add_argument("--first-run", metavar="DIR",
+                        help="reports of the classes that failed in the first run and were run again")
     args = parser.parse_args()
 
     modules, failed, invalid = {}, [], []
@@ -114,6 +161,11 @@ def main():
             for key in COUNTS[1:]:
                 total[key] += counts[key]
             failed += problems
+    rerun = second_run(args.first_run) if args.first_run else []
+    flaky = [item for item in rerun if item["again"] == "passed"]
+    # Those that failed again are in the reports of the second run already
+    failed += [dict(item, result=f"{item['result']}, then {item['again']}")
+               for item in rerun if item["again"] not in ("passed", "failed")]
     errors = maven_errors(args.log, os.environ.get("GITHUB_WORKSPACE") or os.getcwd())
     steps = [step.partition("=")[::2] for step in args.step]
 
@@ -132,6 +184,12 @@ def main():
         out += [f"#### Failed tests ({len(failed)})", "", "| Test | Result | Message |", "|---|---|---|"]
         out += [f"| {cell(item['test'])} | {item['result']} | {cell(item['message'])} |" for item in failed[:LIMIT]]
         out += more(len(failed), "the uploaded reports")
+    if flaky:
+        out += [f"#### Flaky tests ({len(flaky)})", "",
+                "Failed in the first run and passed when their classes ran a second time.", "",
+                "| Test | First result | Message |", "|---|---|---|"]
+        out += [f"| {cell(item['test'])} | {item['result']} | {cell(item['message'])} |" for item in flaky[:LIMIT]]
+        out += more(len(flaky), "the uploaded reports")
     if errors:
         out += [f"#### Maven errors ({len(errors)})", "", "<pre>"]
         out += [html.escape(error, quote=False) for error in errors[:LIMIT]]

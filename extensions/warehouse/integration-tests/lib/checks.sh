@@ -19,7 +19,20 @@ skip()    { SKIP=$((SKIP+1)); echo "SKIP  $1"; }
 info()    { echo "INFO  $1"; }
 section() { echo "=== $1"; }
 
-# expect <name> <needle> <haystack>: passes when the haystack contains the needle
+# same <name> <wanted> <got>: passes when both are equal. An empty wanted value fails: it means that the suite
+# could not read what to compare with.
+same()    { if [ -n "$2" ] && [ "$3" = "$2" ]; then ok "$1"; else bad "$1 (wanted exactly: ${2:-a value, but it is empty})" "$3"; fi; }
+# same_soon <seconds> <name> <wanted> <command> [argument]...: like "same", for a state that an FE or a node reaches
+# on its own a moment later. Runs the command until it prints the wanted value, for up to that many seconds.
+same_soon() {
+  local end=$((SECONDS + $1)) name=$2 want=$3 got
+  shift 3
+  got=$("$@")
+  while [ "$got" != "$want" ] && [ $SECONDS -lt $end ]; do sleep 1; got=$("$@"); done
+  same "$name" "$want" "$got"
+}
+# expect <name> <needle> <haystack>: passes when the haystack contains the needle. For messages only: compare a
+# number, a name or a list with "same", because "0" is also in "10" and one warehouse is also in a list of two.
 expect()  { if echo "$3" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (wanted: $2)" "$3"; fi; }
 # refute <name> <needle> <haystack>: passes when it does not
 refute()  { if echo "$3" | grep -qF -- "$2"; then bad "$1 (did not want: $2)" "$3"; else ok "$1"; fi; }

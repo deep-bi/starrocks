@@ -21,6 +21,7 @@ import com.starrocks.persist.ImageWriter;
 import com.starrocks.persist.OperationType;
 import com.starrocks.persist.metablock.SRMetaBlockReader;
 import com.starrocks.persist.metablock.SRMetaBlockReaderV2;
+import com.starrocks.qe.ConnectContext;
 import com.starrocks.server.WarehouseManager;
 import com.starrocks.sql.ast.warehouse.AlterWarehouseStmt;
 import com.starrocks.sql.ast.warehouse.CreateWarehouseStmt;
@@ -175,8 +176,17 @@ public class MultiWarehouseManagerTest {
         manager.createWarehouse(create("research"));
         int journalSize = fe.journal.size();
 
-        String message = messageOf(DdlException.class, () -> manager.createWarehouse(create("research")));
-        Assertions.assertTrue(message.contains("research already exists"), message);
+        // The code reaches the client through the state of the session that runs the statement.
+        ConnectContext session = new ConnectContext();
+        session.setThreadLocalInfo();
+        try {
+            String message = messageOf(DdlException.class, () -> manager.createWarehouse(create("research")));
+            Assertions.assertTrue(message.contains("research already exists"), message);
+            Assertions.assertEquals(ErrorCode.ERR_WAREHOUSE_EXISTS, session.getState().getErrorCode());
+            Assertions.assertEquals(5902, session.getState().getErrorCode().getCode());
+        } finally {
+            ConnectContext.remove();
+        }
 
         manager.createWarehouse(create("research", true, null));
 

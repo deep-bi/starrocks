@@ -29,8 +29,10 @@ import com.starrocks.lake.snapshot.RestoreClusterSnapshotMgr;
 import com.starrocks.metric.Metric;
 import com.starrocks.metric.MetricRepo;
 import com.starrocks.metric.PrometheusMetricVisitor;
+import com.starrocks.persist.AlterResourceGroupLog;
 import com.starrocks.persist.EditLog;
 import com.starrocks.persist.OperationType;
+import com.starrocks.persist.ResourceGroupOpEntry;
 import com.starrocks.persist.WALApplier;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.qe.QueryDetail;
@@ -46,6 +48,7 @@ import com.starrocks.sql.parser.NodePosition;
 import com.starrocks.system.Backend;
 import com.starrocks.system.ComputeNode;
 import com.starrocks.system.SystemInfoService;
+import com.starrocks.thrift.TWorkGroupOpType;
 import com.starrocks.warehouse.cngroup.ComputeResource;
 import com.starrocks.warehouse.cngroup.LazyComputeResource;
 import com.starrocks.warehouse.cngroup.WarehouseComputeResource;
@@ -345,6 +348,56 @@ public class LiveFeEnvironmentTest {
         Assertions.assertEquals(java.util.Arrays.asList("rg_adhoc", "rg_reports"), new java.util.ArrayList<>(byGroup.keySet()));
         Assertions.assertEquals(java.util.Arrays.asList("etl", "research"), byGroup.get("rg_reports"));
         Assertions.assertEquals(java.util.Collections.singletonList("research"), byGroup.get("rg_adhoc"));
+    }
+
+    /**
+     * The same with the FE's own resource group manager, which is filled through its replay methods: a group that
+     * is created, altered or dropped is reported with the warehouses it names at that moment. An empty
+     * 'warehouses' value, which lifts the limit, is stored as an empty list.
+     */
+    @Test
+    public void resourceGroupWarehousesFollowTheFesOwnManager() {
+        wireGlobalState();
+        ResourceGroupMgr resourceGroups = new ResourceGroupMgr();
+        new Expectations() {
+            {
+                globalStateMgr.getResourceGroupMgr();
+                result = resourceGroups;
+            }
+        };
+        ResourceGroup adhoc = storedResourceGroup(11L, "rg_adhoc", java.util.Collections.singletonList("research"));
+        ResourceGroup reports = storedResourceGroup(12L, "rg_reports", java.util.Arrays.asList("etl", "research"));
+        ResourceGroup plain = storedResourceGroup(13L, "rg_plain", null);
+        for (ResourceGroup group : java.util.Arrays.asList(reports, plain, adhoc)) {
+            resourceGroups.replayResourceGroupOp(new ResourceGroupOpEntry(TWorkGroupOpType.WORKGROUP_OP_CREATE, group));
+        }
+
+        Assertions.assertEquals(java.util.Map.of("rg_adhoc", List.of("research"),
+                "rg_reports", List.of("etl", "research")), live.warehousesByResourceGroup());
+
+        resourceGroups.replayAlterResourceGroup(warehousesChange("rg_reports", List.of("etl")));
+        resourceGroups.replayAlterResourceGroup(warehousesChange("rg_adhoc", List.of()));
+
+        Assertions.assertEquals(java.util.Map.of("rg_reports", List.of("etl")), live.warehousesByResourceGroup());
+
+        resourceGroups.replayResourceGroupOp(new ResourceGroupOpEntry(TWorkGroupOpType.WORKGROUP_OP_DELETE, reports));
+
+        Assertions.assertEquals(java.util.Map.of(), live.warehousesByResourceGroup());
+    }
+
+    /** A resource group as the edit log holds it: with an id and, here, no classifiers. */
+    private static ResourceGroup storedResourceGroup(long id, String name, List<String> warehouses) {
+        ResourceGroup group = resourceGroup(name, warehouses);
+        group.setId(id);
+        group.setClassifiers(new java.util.ArrayList<>());
+        return group;
+    }
+
+    private static AlterResourceGroupLog warehousesChange(String name, List<String> warehouses) {
+        AlterResourceGroupLog change = new AlterResourceGroupLog();
+        change.setName(name);
+        change.setWarehouses(warehouses);
+        return change;
     }
 
     private static ResourceGroup resourceGroup(String name, List<String> warehouses) {
