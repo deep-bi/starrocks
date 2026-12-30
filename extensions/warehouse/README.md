@@ -104,6 +104,65 @@ on the user.
 
 With `warehouse_extension_check_usage = false`, only `SET warehouse` and the hint on a query are checked.
 
+### Split loads and queries
+
+In this setup, loads run on `etl` and queries on `reporting`. Compaction and background work stay on
+`default_warehouse`, which needs nodes of its own. Replace the hosts and users with yours. The users must already exist.
+
+```sql
+CREATE WAREHOUSE etl COMMENT 'loads';
+CREATE WAREHOUSE reporting COMMENT 'queries';
+
+-- Without INTO WAREHOUSE, a node joins default_warehouse.
+ALTER SYSTEM ADD COMPUTE NODE "cn-default-0:9050";
+ALTER SYSTEM ADD COMPUTE NODE "cn-etl-0:9050" INTO WAREHOUSE etl;
+ALTER SYSTEM ADD COMPUTE NODE "cn-reporting-0:9050" INTO WAREHOUSE reporting;
+
+GRANT USAGE ON WAREHOUSE etl TO USER loader;
+GRANT USAGE ON WAREHOUSE reporting TO USER analyst;
+
+ALTER USER loader SET PROPERTIES ('session.warehouse' = 'etl');
+ALTER USER analyst SET PROPERTIES ('session.warehouse' = 'reporting');
+```
+
+Check the nodes with `SHOW COMPUTE NODES`, not with `SHOW WAREHOUSES`, see [Limits](#limits).
+
+Grant `USAGE` before you set the default. Without it, the user can still connect, but queries, `INSERT` statements and
+Stream Loads are denied, see [Access control](#access-control).
+
+The default applies to new connections. Connect as each user and check it with `SELECT @@warehouse`. A misspelled or
+dropped warehouse gives no error: the user then runs on `default_warehouse`.
+
+Not all work follows the user's default:
+
+| Work                                         | Warehouse it runs on                                                                                                         |
+|----------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| Queries, `INSERT`, Stream Load               | The user's default, unless the statement or session selects another one                                                      |
+| Stream Load sent directly to a compute node  | The warehouse of that node                                                                                                   |
+| Stream Load with Merge Commit                | The warehouse of the first load. Later loads in the same Merge Commit job join it, or fail if their user has another default |
+| Routine Load, Broker Load, materialized view | The warehouse of the session that created it, or its `warehouse` property                                                    |
+| `SUBMIT TASK`                                | The warehouse of the session that created it. It has no `warehouse` property                                                 |
+| Pipe                                         | `default_warehouse`, or its `warehouse` property                                                                             |
+
+Changing the user's default later does not move existing jobs and materialized views.
+
+**A materialized view created in a `reporting` session also refreshes there** and competes with the queries. Move it to
+`etl`, as a user with `USAGE` on `etl`:
+
+```sql
+ALTER MATERIALIZED VIEW <name> SET ('warehouse' = 'etl');
+```
+
+**`default_warehouse` needs live nodes even when no user runs there.** It compacts the data of every load, so size it
+for the total ingest. It also runs statistics, pipe file lists and vacuum. Without a live node, compaction stops and
+pipes stall, including pipes with a `warehouse` property.
+
+The two settings in [Background work and compaction](#background-work-and-compaction) move this work to another
+warehouse. Full vacuum (see [Limits](#limits)) and pipes without a `warehouse` property stay on `default_warehouse`.
+
+**The split is not enforced.** Any user can run on `default_warehouse` without a grant, and a user without a default
+warehouse starts there.
+
 ### Drop a warehouse
 
 `DROP WAREHOUSE` refuses to drop a warehouse with registered nodes, a resource group that names it, a materialized
@@ -199,9 +258,11 @@ Drop each node the ERROR line lists with `ALTER SYSTEM DROP COMPUTE NODE 'HOST:H
   information in the new image will be lost. See Recover lost warehouse metadata.
 - `USAGE` on a warehouse is not enforced for a Stream Load with Merge Commit (the `enable_merge_commit` header). Such
   a load needs only `INSERT` on the table.
-- Full vacuum selects `default_warehouse` directly. Keep compute nodes there for full vacuum and for fallback.
+- Full vacuum (`lake_enable_fullvacuum`, off by default) selects `default_warehouse` directly. Keep compute nodes there
+  for full vacuum and for fallback.
 - `SUSPEND WAREHOUSE`, `RESUME WAREHOUSE` and CN groups are not implemented.
 - `RunningSql` and `QueuedSql` in `SHOW WAREHOUSES` always read 0.
+- For `default_warehouse`, `SHOW WAREHOUSES` always shows 0 nodes and `SHOW NODES FROM WAREHOUSE` lists none.
 - The Kubernetes operator's `StarRocksWarehouse` resource needs the FE to report a `multi-warehouse` feature. The FE
   does not, so register compute nodes by SQL.
 
