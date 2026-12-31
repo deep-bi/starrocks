@@ -182,7 +182,13 @@ limitations under the License.
                     <skipTests>${warehouse.ext.skipTests}</skipTests>
                     <forkCount>1</forkCount>
                     <reuseForks>false</reuseForks>
-                    <argLine>@{argLine} -javaagent:${com.github.hazendaz.jmockit:jmockit:jar} -Xmx2g</argLine>
+                    <!-- fe-core classes need the FIPS providers from JVM startup, set here as in conf/fe.conf -->
+                    <argLine>
+                        @{argLine} -javaagent:${com.github.hazendaz.jmockit:jmockit:jar} -Xmx2g
+                        -Dorg.bouncycastle.fips.approved_only=true
+                        -Dorg.bouncycastle.native.cpu_variant=java
+                        -Djava.security.properties=${starrocks.home}/conf/java-fips.security
+                    </argLine>
                     <environmentVariables>
                         <STARROCKS_HOME>${project.build.directory}/test-home</STARROCKS_HOME>
                         <WAREHOUSE_EXT_TEST_ENABLED>true</WAREHOUSE_EXT_TEST_ENABLED>
