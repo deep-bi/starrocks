@@ -5,6 +5,7 @@ import argparse
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -52,6 +53,16 @@ def move_reports(name, path, first_run):
             os.replace(source, os.path.join(first_run, source))
 
 
+def move_files(source, target):
+    """Moves every file below source to the same place below target, except those that target has already"""
+    for directory, _, files in os.walk(source):
+        destination = os.path.join(target, os.path.relpath(directory, source))
+        os.makedirs(destination, exist_ok=True)
+        for file in files:
+            if not os.path.exists(os.path.join(destination, file)):
+                os.replace(os.path.join(directory, file), os.path.join(destination, file))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True, help="log of the first run")
@@ -88,7 +99,18 @@ def main():
         move_reports(name, path, args.first_run)
     classes = sorted(set(reports.values()))
     print(f"Test classes that failed and run again: {', '.join(classes)}", flush=True)
-    status = subprocess.run(args.command + [",".join(classes)]).returncode
+    # The build of fe-core deletes its target directory first, and with it the reports of the classes that passed
+    passed = args.first_run + "-passed"
+    directories = [directory for root in args.roots
+                   for directory in glob.glob(f"{root}/**/target/surefire-reports", recursive=True)]
+    for directory in directories:
+        move_files(directory, os.path.join(passed, directory))
+    try:
+        status = subprocess.run(args.command + [",".join(classes)]).returncode
+    finally:
+        for directory in directories:
+            move_files(os.path.join(passed, directory), directory)
+        shutil.rmtree(passed)
 
     results = ut_report.second_run(args.first_run)
     for item in results:
