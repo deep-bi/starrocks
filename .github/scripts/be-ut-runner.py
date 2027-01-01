@@ -737,6 +737,8 @@ def main(argv):
     parser.add_argument("--test-timeout", type=int, default=3600, help="kill a test running this long (s)")
     parser.add_argument("--max-processes", type=int, default=300, help="test processes per binary, at most")
     parser.add_argument("--progress-every", type=int, default=60, help="seconds between progress lines; 0: none")
+    parser.add_argument("--skip-missing", action="store_true",
+                        help="do nothing when the binary does not exist; name it in --expect to still need its results")
     parser.add_argument("--report", metavar="RESULTS_DIR", help="print the summary of RESULTS_DIR and exit")
     parser.add_argument("--expect", default="", help="comma-separated binaries that must have results")
     opts = parser.parse_args(argv)
@@ -744,6 +746,9 @@ def main(argv):
         return report(opts.report, [name for name in opts.expect.split(",") if name])
     if not opts.binary:
         parser.error("a test binary is required unless --report is given")
+    if opts.skip_missing and not os.path.exists(opts.binary):
+        log("%s was not built here, skipped" % os.path.basename(opts.binary))
+        return 0
     opts.results_dir = os.path.abspath(opts.results_dir)
     binary_run = BinaryRun(opts.binary, opts.gtest_filter, opts)
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

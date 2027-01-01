@@ -1,6 +1,8 @@
 name: DeepBI BE Unit Tests
 
-# Builds and runs the BE unit tests of this branch on a GitHub-hosted runner (4 vCPU, 16 GB, 6 h per job).
+# Builds and runs the BE unit tests of this branch on GitHub-hosted runners (4 vCPU, 16 GB, 6 h per job).
+# 4.2 has more than 50 test programs, too many for the disk and the time of one runner, so four jobs each build and
+# run a part of them. .github/scripts/be-ut-split.py says which.
 # No release package and no smoke test: the release build runs those.
 on:
   workflow_dispatch:
@@ -39,6 +41,8 @@ on:
       - '.github/maven-settings.xml'
       - '.github/workflows/deepbi-be-ut.yml'
       - '.github/scripts/be-ut-runner.py'
+      - '.github/scripts/be-ut-split.py'
+      - '.github/scripts/disk-watch.sh'
       - '.github/scripts/ci-log.sh'
       - '.github/scripts/ci-log-view.py'
 
@@ -53,6 +57,12 @@ concurrency:
 
 jobs:
   be-ut:
+    name: be-ut (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # the parts of be-ut-split.py, which fails when the number differs
+        part: [starrocks_test, storage, backend, modules]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     defaults:
@@ -121,25 +131,49 @@ jobs:
           make -C gensrc
           SETUP
 
+      - name: Pick the test programs of this part
+        id: programs
+        timeout-minutes: 10
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        run: |
+          # The target "help" configures the build, compiles nothing and prints make's list of targets.
+          if ! docker exec --workdir /workspace/starrocks --env CUSTOM_CMAKE --env CCACHE_DISABLE=1 "$CI_CONTAINER" \
+              bash -lc './run-be-ut.sh --enable-shared-data --without-java-ext --dry-run --build-target help' \
+              > "$CI_DIR/reports/targets.log" 2>&1; then
+            tail -n 200 "$CI_DIR/reports/targets.log"
+            exit 1
+          fi
+          programs=$(python3 .github/scripts/be-ut-split.py "$PART" --parts "$PARTS" < "$CI_DIR/reports/targets.log")
+          echo "$programs"
+          echo "programs=$programs" >> "$GITHUB_OUTPUT"
+
       - name: Build and run BE unit tests
         id: be
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
         timeout-minutes: 320
+        env:
+          PROGRAMS: ${{ steps.programs.outputs.programs }}
         run: |
+          bash .github/scripts/disk-watch.sh "$CI_DIR/reports/disk.log" "$CI_CONTAINER" &
+          watch=$!
+          trap 'kill "$watch" 2> /dev/null || true' EXIT
           # run-be-ut.sh hands each gtest binary to the runner named by GTEST_PARALLEL. After a failure,
           # crash or hang the runner reruns that test first in a fresh process and goes on from there.
           # CCACHE_DISABLE: the cache would start empty on every run, so it would only cost time and disk.
           # AWS_EC2_METADATA_DISABLED: as in the FE workflow, keep the AWS SDK off the runner's metadata service.
           tests=0
           bash .github/scripts/ci-log.sh "$CI_DIR/reports/be-tests.log" \
-            docker exec --workdir /workspace/starrocks --env BUILD_JOBS --env CUSTOM_CMAKE \
+            docker exec --workdir /workspace/starrocks --env BUILD_JOBS --env CUSTOM_CMAKE --env PROGRAMS \
             --env CCACHE_DISABLE=1 --env AWS_EC2_METADATA_DISABLED=true \
             --env GTEST_PARALLEL=/usr/local/bin/be-ut-runner \
-            --env GTEST_PARALLEL_OPTIONS=--results-dir=/workspace/be-ut-results \
-            "$CI_CONTAINER" bash -lc './run-be-ut.sh --enable-shared-data -j "$BUILD_JOBS"' || tests=$?
+            --env GTEST_PARALLEL_OPTIONS='--results-dir=/workspace/be-ut-results --skip-missing' \
+            "$CI_CONTAINER" bash -lc \
+            './run-be-ut.sh --enable-shared-data -j "$BUILD_JOBS" --build-target "$PROGRAMS"' || tests=$?
           summary=0
           docker exec "$CI_CONTAINER" /usr/local/bin/be-ut-runner --report /workspace/be-ut-results \
-            --expect starrocks_test,starrocks_dw_test > "$CI_DIR/reports/be-ut-summary.txt" || summary=$?
+            --expect "${PROGRAMS// /,}" > "$CI_DIR/reports/be-ut-summary.txt" || summary=$?
           cat "$CI_DIR/reports/be-ut-summary.txt"
           echo "run-be-ut.sh exit code: $tests; test summary exit code: $summary"
           (( tests == 0 && summary == 0 ))
@@ -163,7 +197,14 @@ jobs:
       - name: Collect the BE test results
         if: ${{ always() && steps.be.outcome != '' && steps.be.outcome != 'skipped' }}
         run: |
-          df -h .
+          # Free space over time, the size of the build and of each test program.
+          {
+            df -h .
+            docker exec --workdir /workspace/starrocks/be/ut_build_ASAN "$CI_CONTAINER" bash -c \
+              'du -h -d 1 . | sort -rh | head -n 5
+               find test -type f -name "*_test*" ! -name "*.o" -size +1M -printf "%s %f\n" | sort -rn |
+                 numfmt --to=iec' || true
+          } 2>&1 | tee -a "$CI_DIR/reports/disk.log"
           if ! docker exec "$CI_CONTAINER" test -d /workspace/be-ut-results; then
             exit 0
           fi
@@ -177,15 +218,18 @@ jobs:
       - name: Write the run report
         if: ${{ always() && steps.init.outcome == 'success' }}
         env:
+          PART: ${{ matrix.part }}
           PREPARE_RESULT: ${{ steps.prepare.outcome }}
+          PROGRAMS_RESULT: ${{ steps.programs.outcome }}
           BE_RESULT: ${{ steps.be.outcome }}
         run: |
           {
-            printf '## DeepBI BE unit tests\n\n'
+            printf '## DeepBI BE unit tests: %s\n\n' "$PART"
             printf 'Commit: `%s`\n\nBuild image: `%s`\n\n' "$GITHUB_SHA" "$BUILD_IMAGE"
             printf '| Step | Result |\n| --- | --- |\n'
             printf '| %s | %s |\n' \
               'Build container preparation' "${PREPARE_RESULT:-skipped}" \
+              'Test program selection' "${PROGRAMS_RESULT:-skipped}" \
               'BE unit test build and run' "${BE_RESULT:-skipped}"
             if [[ -s "$CI_DIR/reports/be-ut-summary.txt" ]]; then
               printf '\n### BE unit tests\n\n```text\n'
@@ -199,7 +243,7 @@ jobs:
         if: ${{ always() && steps.init.outcome == 'success' }}
         uses: actions/upload-artifact@v6
         with:
-          name: be-ut-report-${{ github.run_id }}-${{ github.run_attempt }}
+          name: be-ut-report-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.CI_DIR }}/reports/
           if-no-files-found: error
           retention-days: 14
