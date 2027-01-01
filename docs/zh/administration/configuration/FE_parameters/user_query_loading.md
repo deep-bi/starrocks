@@ -272,6 +272,33 @@ ADMIN SET FRONTEND CONFIG ("key" = "value");
 - 描述: 是否在创建后立即刷新异步物化视图。当此项设置为 `true` 时，新创建的物化视图将立即刷新。
 - 引入版本: v3.2.3
 
+### `dictionary_node_resync_max_interval_second`
+
+- 默认值: 1800
+- 类型: Int
+- 单位: 秒
+- 是否可变: Yes
+- 描述: 同一字典两次提前刷新之间的最长等待时间。如果提前刷新后仍有 BE 或 CN 没有当前字典版本的副本，则下一次提前刷新前的等待时间会加倍，直至达到该值。仅当 `dictionary_node_resync_min_interval_second` 设置为 `0` 或更大的值时，此项才生效。
+- 引入版本: 4.1.7-deepbi2, 4.2.0-deepbi1
+
+### `dictionary_node_resync_min_interval_second`
+
+- 默认值: -1
+- 类型: Int
+- 单位: 秒
+- 是否可变: Yes
+- 描述: 同一字典两次提前刷新之间的最短间隔。当 BE 或 CN 因重启、新加入集群或错过上一次刷新而没有当前字典版本的副本时，Leader FE 会提前刷新该字典。负值表示禁用提前刷新。设置为 `0` 到 `10` 之间的值时，间隔为 10 秒。提前刷新也适用于未设置自动刷新的字典，因此这类字典的内容可能会在此时发生变化。提前刷新不适用于创建时将 `dictionary_read_latest` 设置为 `TRUE` 的字典。启用提前刷新时，请同时将 `dictionary_refresh_leave_out_failed_nodes` 设置为 `true`。否则，如果某个节点在提前刷新提交新版本时失败，字典会变为 `CANCELLED` 状态，所有节点上使用该字典的查询都会失败。
+- 引入版本: 4.1.7-deepbi2, 4.2.0-deepbi1
+
+### `dictionary_refresh_leave_out_failed_nodes`
+
+- 默认值: false
+- 类型: Boolean
+- 单位: -
+- 是否可变: Yes
+- 描述: 字典刷新过程中有 BE 或 CN 失败时，是否跳过这些节点并继续刷新。当此项设置为 `false` 时，任一节点失败都会导致刷新失败。当此项设置为 `true` 时，失败的节点会被跳过，仅当没有其他剩余节点时，节点失败才会导致刷新失败。对于创建时将 `dictionary_ignore_failed_refresh` 设置为 `TRUE` 的字典，仅在提交新版本时才能跳过节点。被跳过的节点没有新版本的副本，在下一次刷新之前，该节点上使用该字典的查询会失败。如需在这种情况下提前刷新字典，请同时将 `dictionary_node_resync_min_interval_second` 设置为 `0` 或更大的值。请在所有 BE 和 CN 升级完成后再启用此项，因为未上报已接收行数的节点会被跳过。
+- 引入版本: 4.1.7-deepbi2, 4.2.0-deepbi1
+
 ### `dictionary_version_retry_wait_ms`
 
 - 默认值: 2000

@@ -272,6 +272,33 @@ Starting from version 3.3.0, the system defaults to refreshing one partition at 
 - Description: Whether to refresh an asynchronous materialized view immediately after creation. When this item is set to `true`, newly created materialized view will be refreshed immediately.
 - Introduced in: v3.2.3
 
+### `dictionary_node_resync_max_interval_second`
+
+- Default: 1800
+- Type: Int
+- Unit: Seconds
+- Is mutable: Yes
+- Description: The maximum wait between two early refreshes of a dictionary. If a BE or CN still has no copy of the current dictionary version after an early refresh, the wait before the next early refresh doubles, up to this value. This item takes effect only when `dictionary_node_resync_min_interval_second` is set to `0` or greater.
+- Introduced in: 4.1.7-deepbi2, 4.2.0-deepbi1
+
+### `dictionary_node_resync_min_interval_second`
+
+- Default: -1
+- Type: Int
+- Unit: Seconds
+- Is mutable: Yes
+- Description: The minimum interval between two early refreshes of a dictionary. The Leader FE refreshes a dictionary early when a BE or CN has no copy of the current dictionary version because the node restarted, joined the cluster, or missed the last refresh. A negative value disables early refreshes. Values from `0` to `10` result in an interval of 10 seconds. Early refreshes also apply to dictionaries without automatic refresh, so the content of such a dictionary can change at that time. They do not apply to dictionaries created with `dictionary_read_latest` set to `TRUE`. When you enable early refreshes, also set `dictionary_refresh_leave_out_failed_nodes` to `true`. Otherwise, if one node fails while an early refresh commits the new version, the dictionary changes to the `CANCELLED` state and queries that use it fail on all nodes.
+- Introduced in: 4.1.7-deepbi2, 4.2.0-deepbi1
+
+### `dictionary_refresh_leave_out_failed_nodes`
+
+- Default: false
+- Type: Boolean
+- Unit: -
+- Is mutable: Yes
+- Description: Whether a dictionary refresh continues without the BEs and CNs that fail during the refresh. When this item is set to `false`, the refresh fails if any node fails. When this item is set to `true`, failed nodes are left out, and they make the refresh fail only if no other node is left. For dictionaries created with `dictionary_ignore_failed_refresh` set to `TRUE`, a node can be left out only while the new version is committed. A node that is left out has no copy of the new version, and queries that use the dictionary on this node fail until the next refresh. To refresh the dictionary early in this case, also set `dictionary_node_resync_min_interval_second` to `0` or greater. Enable this item only after all BEs and CNs are upgraded, because nodes that do not report the number of rows they received are left out.
+- Introduced in: 4.1.7-deepbi2, 4.2.0-deepbi1
+
 ### `dictionary_version_retry_wait_ms`
 
 - Default: 2000
