@@ -409,7 +409,7 @@ class LDAPAuthProviderBindCacheTest {
         // search-and-bind, then a direct bind by pattern: another key, so one bind each
         for (String pattern : new String[] {null, PATTERN}) {
             for (int attempt = 0; attempt < 2; attempt++) {
-                AccessControlContext context = login(HOST, null, pattern, GroupSource.MEMBEROF, "ALICE", PASSWORD);
+                AccessControlContext context = login(HOST, null, pattern, GroupSource.AUTHENTICATOR, "ALICE", PASSWORD);
                 Assertions.assertEquals(dnOf("alice"), context.getDistinguishedName());
                 Assertions.assertEquals("Alice", context.getAuthenticatedUserName());
                 Assertions.assertEquals(Set.of("analysts"), context.getAuthenticatorGroups());
@@ -424,7 +424,7 @@ class LDAPAuthProviderBindCacheTest {
         login("alice", PASSWORD);
 
         // an entry made without reading memberOf holds no group, so a login that reads it must not use that entry
-        AccessControlContext context = login(HOST, null, null, GroupSource.MEMBEROF, "alice", PASSWORD);
+        AccessControlContext context = login(HOST, null, null, GroupSource.AUTHENTICATOR, "alice", PASSWORD);
         Assertions.assertEquals(Set.of("analysts"), context.getAuthenticatorGroups());
         Assertions.assertEquals(2, directory.binds);
 
@@ -439,8 +439,8 @@ class LDAPAuthProviderBindCacheTest {
     void testLoginWithAnEmptyReadIsNotCached() throws Exception {
         // no memberOf group or no spelling can also mean the read failed, and a hit would replay that for the TTL
         directory.attributesByDN.put(dnOf("alice"), entry("alice"));
-        login(HOST, null, null, GroupSource.MEMBEROF, "alice", PASSWORD);
-        login(HOST, null, null, GroupSource.MEMBEROF, "alice", PASSWORD);
+        login(HOST, null, null, GroupSource.AUTHENTICATOR, "alice", PASSWORD);
+        login(HOST, null, null, GroupSource.AUTHENTICATOR, "alice", PASSWORD);
         Assertions.assertEquals(2, directory.binds);
 
         // a direct bind that cannot read the user's own entry gets no spelling back
