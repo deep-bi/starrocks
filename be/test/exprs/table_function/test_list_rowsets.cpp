@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "base/testutil/assert.h"
-#include "common/config_lake_fwd.h"
+#include <memory>
+#include <utility>
+
 #include "exprs_ext/table_function/list_rowsets.h"
 #include "gtest/gtest.h"
-#include "platform/platform_env.h"
-#include "runtime/runtime_env.h"
 #include "runtime/runtime_state.h"
+#include "storage/lake/tablet_manager.h"
 #include "storage/storage_env.h"
 
 namespace starrocks {
@@ -26,13 +26,9 @@ namespace starrocks {
 class ListRowsetsTableFunctionTest : public ::testing::Test {
 public:
     void SetUp() override {
-        // destroy() clears the spill dir manager, and init() does not put it back -- it is
-        // injected from outside (init_test_env.h / starrocks_be.cpp). Without saving it here,
-        // every later suite in this binary that writes through a delta writer fails with
-        // "LoadSpillBlockManager requires local spill dir manager".
-        _previous_spill_dir_mgr = StorageEnv::GetInstance()->spill_dir_mgr();
-        StorageEnv::GetInstance()->stop();
-        StorageEnv::GetInstance()->destroy();
+        // Set the process-wide tablet manager aside, don't destroy it: LoadChannelMgr keeps a raw
+        // pointer to it, and its clean thread would lock freed memory and block the process at exit.
+        _lake_tablet_manager = std::move(StorageEnv::GetInstance()->_lake_tablet_manager);
         _state = new ListRowsets::MyState();
         _runtimeState = new RuntimeState(static_cast<const QueryExecutionServices*>(nullptr), nullptr);
     }
@@ -40,19 +36,13 @@ public:
     void TearDown() override {
         delete _state;
         delete _runtimeState;
-        StorageEnvOptions storage_env_options;
-        storage_env_options.store_path_registry = PlatformEnv::GetInstance()->store_path_registry();
-        storage_env_options.update_mem_tracker = RuntimeEnv::GetInstance()->update_mem_tracker();
-        storage_env_options.lake_metadata_cache_limit = config::lake_metadata_cache_limit;
-        storage_env_options.lake_location_provider_mode = LakeLocationProviderMode::kFixed;
-        ASSERT_OK(StorageEnv::GetInstance()->init(storage_env_options));
-        StorageEnv::GetInstance()->set_spill_dir_mgr(_previous_spill_dir_mgr);
+        StorageEnv::GetInstance()->_lake_tablet_manager = std::move(_lake_tablet_manager);
     }
 
 protected:
     ListRowsets::MyState* _state;
     RuntimeState* _runtimeState;
-    spill::DirManager* _previous_spill_dir_mgr = nullptr;
+    std::unique_ptr<lake::TabletManager> _lake_tablet_manager;
 };
 
 TEST_F(ListRowsetsTableFunctionTest, basic_test) {
