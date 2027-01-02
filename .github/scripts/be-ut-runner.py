@@ -9,6 +9,11 @@ ends that process. The next process starts with the test that ended it and goes 
 that have not run yet. A test that fails again there, as the first test of a fresh process, is a
 persistent failure, and the process after that starts with the next test.
 
+Before it kills a hung process, the runner writes the process's threads and their stacks to
+<results-dir>/<binary>-process<n>.stacks.txt. The stacks need eu-stack (elfutils) or gdb, and the
+right to attach to the process (CAP_SYS_PTRACE in a container). Without them the file only lists the
+threads.
+
 Results go to <results-dir>/<binary>.json after every process and every 15 seconds, and a progress line
 ("<binary>: <done> of <tests> tests done ...") goes to the output every --progress-every seconds. The
 runner exits 0 once the results are written, so run-be-ut.sh goes on to its next test binary.
@@ -148,6 +153,45 @@ def kill_group(pid):
         pass
 
 
+def dump_stacks(pid, path, timeout):
+    """Writes the threads of a hung process and their stacks to a file."""
+    # Leave out LD_LIBRARY_PATH and the like, which run-be-ut.sh sets for the test programs.
+    env = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
+    tools = (
+        # Function names only, quick and with little memory. So there are stacks even if gdb, which reads over
+        # 1 GB of debug information for the source lines, runs out of time or memory.
+        ["eu-stack", "-n", "100", "-p", str(pid)],
+        ["gdb", "--batch", "-nx", "-iex", "set debuginfod enabled off", "-iex", "set auto-load python-scripts off",
+         "-ex", "set width 0", "-ex", "thread apply all -s bt 100", "-p", str(pid)],
+    )
+    log("the process hangs, writing its threads and stacks to " + os.path.basename(path))
+    try:
+        with open(path, "wb", buffering=0) as out:
+            out.write(b"== threads: id, state, name ==\n")
+            for tid in sorted(os.listdir("/proc/%d/task" % pid), key=int):
+                try:
+                    with open("/proc/%d/task/%s/status" % (pid, tid), errors="replace") as handle:
+                        status = dict(line.rstrip("\n").split(":\t", 1) for line in handle if ":\t" in line)
+                except OSError:
+                    continue  # the thread has ended
+                out.write(("%s %s %s\n" % (tid, status.get("State"), status.get("Name"))).encode())
+            for cmd in tools:
+                out.write(("\n== %s ==\n" % cmd[0]).encode())
+                began = time.monotonic()
+                try:
+                    result = exit_text(subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out,
+                                                      stderr=subprocess.STDOUT, env=env, timeout=timeout).returncode)
+                except subprocess.TimeoutExpired:
+                    result = "stopped after %d s" % timeout
+                except OSError as error:
+                    result = "not started, %s" % error
+                result = "%s: %s, %s" % (cmd[0], result, fmt_duration(time.monotonic() - began))
+                out.write((result + "\n").encode())
+                log(result)
+    except OSError as error:
+        log("could not write the stacks: %s" % error)
+
+
 def is_disabled(suite, test):
     return any(fnmatch.fnmatchcase(part, pattern) for part in (suite, test) for pattern in DISABLED_PATTERNS)
 
@@ -172,10 +216,11 @@ def parse_list(text):
 class ProcessRun:
     """One test process: echoes its output and follows the gtest progress lines."""
 
-    def __init__(self, cmd, names, opts, on_result, on_tick):
+    def __init__(self, cmd, names, opts, stacks, on_result, on_tick):
         self.cmd = cmd
         self.expected = names
         self.opts = opts
+        self.stacks = stacks
         self.on_result = on_result
         self.on_tick = on_tick
         self.proc = None
@@ -205,6 +250,10 @@ class ProcessRun:
             self.kill_reason = reason
             self.killed_at = time.monotonic()
             kill_group(self.proc.pid)
+
+    def kill_hung(self, reason):
+        dump_stacks(self.proc.pid, self.stacks, self.opts.stack_timeout)
+        self.kill("hang", reason)
 
     def current_ms(self):
         return int((time.monotonic() - self.current_since) * 1000) if self.current_since is not None else 0
@@ -291,10 +340,10 @@ class ProcessRun:
                 if now - last_output > self.opts.idle_timeout:
                     where = ("while running " + self.current) if self.current else (
                         "after " + (self.last_done or "the start"))
-                    self.kill("hang", "no output for %d s %s, process killed" % (self.opts.idle_timeout, where))
+                    self.kill_hung("no output for %d s %s, process killed" % (self.opts.idle_timeout, where))
                 elif self.current is not None and now - self.current_since > self.opts.test_timeout:
-                    self.kill("hang", "%s still running after %d s, process killed"
-                              % (self.current, self.opts.test_timeout))
+                    self.kill_hung("%s still running after %d s, process killed"
+                                   % (self.current, self.opts.test_timeout))
             elif now - self.killed_at > 30:
                 break  # a process that left the group keeps the pipe open
             if exited_at is None and self.proc.poll() is not None:
@@ -446,7 +495,8 @@ class BinaryRun:
                 test["status"] = "ok_after_restart" if test.get("attempts") else "ok"
             test["ms"] = elapsed_ms
 
-        run = ProcessRun(cmd, set(names), self.opts, on_result, self.tick)
+        stacks = os.path.join(self.opts.results_dir, "%s-process%d.stacks.txt" % (self.name, number))
+        run = ProcessRun(cmd, set(names), self.opts, stacks, on_result, self.tick)
         began = time.monotonic()
         self.active = run
         try:
@@ -735,6 +785,8 @@ def main(argv):
     parser.add_argument("--results-dir", default="be-ut-results")
     parser.add_argument("--idle-timeout", type=int, default=1800, help="kill a process silent this long (s)")
     parser.add_argument("--test-timeout", type=int, default=3600, help="kill a test running this long (s)")
+    parser.add_argument("--stack-timeout", type=int, default=600,
+                        help="stop each tool that reads the stacks of a hung process after this long (s)")
     parser.add_argument("--max-processes", type=int, default=300, help="test processes per binary, at most")
     parser.add_argument("--progress-every", type=int, default=60, help="seconds between progress lines; 0: none")
     parser.add_argument("--skip-missing", action="store_true",
