@@ -783,7 +783,7 @@ def main(argv):
     parser.add_argument("--gtest_filter", default="*", help="the filter, as run-be-ut.sh passes it")
     parser.add_argument("--serialize_test_cases", action="store_true", help="passed by run-be-ut.sh; no effect")
     parser.add_argument("--results-dir", default="be-ut-results")
-    parser.add_argument("--idle-timeout", type=int, default=1800, help="kill a process silent this long (s)")
+    parser.add_argument("--idle-timeout", type=int, default=600, help="kill a process silent this long (s)")
     parser.add_argument("--test-timeout", type=int, default=3600, help="kill a test running this long (s)")
     parser.add_argument("--stack-timeout", type=int, default=600,
                         help="stop each tool that reads the stacks of a hung process after this long (s)")
