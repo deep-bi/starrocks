@@ -191,7 +191,7 @@ SELECT * FROM information_schema.be_configs [WHERE NAME LIKE "%<name_pattern>%"]
 - 类型：Boolean
 - 单位：-
 - 是否动态：否
-- 描述：BE 的 Arrow Flight SQL 服务是否使用 TLS。如果为 `true`，必须设置 `arrow_flight_ssl_cert_file` 和 `arrow_flight_ssl_key_file` 且文件可读，否则 BE 无法启动。FE 的 `arrow_flight_be_ssl_enable` 需要设置为相同的值。
+- 描述：BE 的 Arrow Flight SQL 服务是否使用 TLS。仅当 `arrow_flight_port` 设置为正值时生效。此时如果为 `true`，必须设置 `arrow_flight_ssl_cert_file` 和 `arrow_flight_ssl_key_file` 且文件可读，否则 BE 无法启动。FE 的 `arrow_flight_be_ssl_enable` 需要设置为相同的值。
 - 引入版本：3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### arrow_flight_ssl_key_file

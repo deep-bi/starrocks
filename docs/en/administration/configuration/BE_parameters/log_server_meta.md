@@ -202,7 +202,7 @@ This topic introduces the following types of BE configurations:
 - Type: Boolean
 - Unit: -
 - Is mutable: No
-- Description: Whether the Arrow Flight SQL server of the BE uses TLS. If it is `true`, the BE does not start unless `arrow_flight_ssl_cert_file` and `arrow_flight_ssl_key_file` are set and readable. The FEs need `arrow_flight_be_ssl_enable` set to the same value.
+- Description: Whether the Arrow Flight SQL server of the BE uses TLS. It takes effect only if `arrow_flight_port` is set to a positive value. If it is `true`, the BE then does not start unless `arrow_flight_ssl_cert_file` and `arrow_flight_ssl_key_file` are set and readable. The FEs need `arrow_flight_be_ssl_enable` set to the same value.
 - Introduced in: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### arrow_flight_ssl_key_file

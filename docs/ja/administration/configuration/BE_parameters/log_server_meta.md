@@ -176,7 +176,7 @@ SELECT * FROM information_schema.be_configs [WHERE NAME LIKE "%<name_pattern>%"]
 - タイプ: Boolean
 - 単位: -
 - 変更可能: いいえ
-- 説明: BE の Arrow Flight SQL サーバーが TLS を使用するかどうか。`true` の場合、`arrow_flight_ssl_cert_file` と `arrow_flight_ssl_key_file` が設定され、読み取り可能でなければ、BE は起動しません。FE の `arrow_flight_be_ssl_enable` にも同じ値を設定する必要があります。
+- 説明: BE の Arrow Flight SQL サーバーが TLS を使用するかどうか。`arrow_flight_port` が正の値に設定されている場合にのみ有効です。その場合に `true` を設定すると、`arrow_flight_ssl_cert_file` と `arrow_flight_ssl_key_file` が設定され、読み取り可能でなければ、BE は起動しません。FE の `arrow_flight_be_ssl_enable` にも同じ値を設定する必要があります。
 - 導入バージョン: 3.5.20-deepbi1, 4.0.16-deepbi1, 4.1.8-deepbi1, 4.2.0-deepbi1
 
 ### arrow_flight_ssl_key_file
